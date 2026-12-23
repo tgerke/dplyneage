@@ -313,6 +313,22 @@ test_that("compute() frames read from the materialized temp table", {
     paste0(temp, ".z -> z"),
     paste0(temp, ".z -> w")
   ))
+  temp_node <- Filter(function(n) n$id == temp, lineage$nodes)[[1]]
+  expect_identical(temp_node$data$columnTypes$z, "DOUBLE")
+})
+
+test_that("duckdb 2.0's SQL spelling is rewritten to the 1.x form", {
+  rewritten <- rewrite_duckplyr_sql(paste(
+    "SELECT \"+\"(x, CAST(1.0 AS DOUBLE)) AS y, lag(x, CAST(1 AS BIGINT)) AS p,",
+    "CAST(x AS DOUBLE) AS z FROM \"temp\".main.duckplyr_ab12"
+  ))
+  expect_identical(
+    rewritten$sql,
+    paste(
+      "SELECT \"+\"(x, 1.0) AS y, lag(x, 1) AS p,",
+      "CAST(x AS DOUBLE) AS z FROM duckplyr_ab12"
+    )
+  )
 })
 
 test_that("both prudence modes extract", {

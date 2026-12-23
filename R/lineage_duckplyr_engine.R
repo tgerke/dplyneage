@@ -21,11 +21,16 @@
 #   aggregates (___sum_na -> sum, ___mean_na -> avg, n() -> count(*)),
 #   as are the bare window spellings (mean(x) OVER, count_star() OVER),
 #   so sqlglot's AggFunc classification fires
+# * duckdb 2.0 spells out what 1.x left bare: numeric literals become
+#   CAST(1.0 AS DOUBLE) and compute() tables "temp".main.duckplyr_*.
+#   Both go back to the short form, which keeps edge labels readable and
+#   lets a computed table's types find its node
 # * a star over a nameless scan cannot expand, so such queries are
 #   retried with a synthesized schema built from the relation's columns
 #   and every column name the SQL references
 #
-# Everything here was verified against duckplyr 1.2.1 / duckdb 1.5.1;
+# Everything here was verified against duckplyr 1.2.1 / duckdb 1.5.5 and
+# duckplyr 1.2.2 / duckdb 2.0.1;
 # rel_from_altrep_df() and rapi_rel_to_sql() are unexported duckdb API,
 # so duckdb_rel_api() feature-detects them at runtime and the engine
 # degrades to the classed condition when they are missing. Verbs
@@ -314,6 +319,14 @@ rewrite_duckplyr_sql <- function(sql) {
     sql <- gsub(tok, nm, sql, fixed = TRUE)
     taken <- c(taken, nm)
   }
+
+  # duckdb 2.0 types its numeric literals and qualifies compute() tables
+  sql <- gsub(
+    "CAST\\((-?[0-9.]+([eE][-+]?[0-9]+)?) AS (DOUBLE|BIGINT)\\)",
+    "\\1",
+    sql
+  )
+  sql <- gsub("\"temp\".main.duckplyr_", "duckplyr_", sql, fixed = TRUE)
 
   # Aggregate macro renames, so sqlglot's AggFunc classification fires.
   # n_distinct loses its DISTINCT (count(x)) — classification and
