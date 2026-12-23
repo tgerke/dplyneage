@@ -105,9 +105,25 @@ test_that("only indirect edges are dashed", {
 test_that("a hand-built edge can still ask for moving dashes", {
   example <- lineage_example()$x
   example$edges[[1]]$animated <- TRUE
+  example$edges[[2]]$animated <- TRUE
+  example$edges[[2]]$style$strokeDasharray <- "8 2"
   page <- local_widget_page(lineage_flow(example$nodes, example$edges))
-  expect_identical(edge_dashes(page, example$edges[[1]]$id), "5px")
-  expect_identical(edge_dashes(page, example$edges[[2]]$id), "none")
+  ids <- vapply(example$edges, function(e) e$id, "")
+  expect_identical(edge_dashes(page, ids[[1]]), "5px")
+  expect_identical(edge_dashes(page, ids[[2]]), "8px, 2px")
+  expect_identical(edge_dashes(page, ids[[3]]), "none")
+
+  # React Flow moves dashes from an offset of 10 to the edge's own offset, so
+  # any other than 0 would leave them jumping or running backward
+  offsets <- js(page, sprintf("%s.map(function(id) {
+    var motion = __t.path(id).getAnimations()[0];
+    motion.pause();
+    return [0, 250].map(function(ms) {
+      motion.currentTime = ms;
+      return parseFloat(getComputedStyle(__t.path(id)).strokeDashoffset);
+    });
+  })", q(ids[1:2])))
+  expect_equal(lapply(offsets, unlist), list(c(10, 5), c(10, 5)))
 })
 
 test_that("legend, minimap, and the search and export buttons follow their options", {

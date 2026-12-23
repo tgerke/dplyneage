@@ -249,7 +249,8 @@ const LineageEdge = (props) => {
     stepPosition: laneFraction
   });
 
-  const style = props.style && props.style.strokeDasharray
+  // Not on an animated edge, whose dashes move from an offset of 10 to its own
+  const style = props.style && props.style.strokeDasharray && !props.animated
     ? {
         ...props.style,
         strokeDashoffset: dashOffsetFromTarget(path, props.style.strokeDasharray)
