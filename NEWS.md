@@ -26,6 +26,16 @@ filed as tiered issues on GitHub.
   out of edge labels, and `compute()` tables keep their short names and
   their column types.
 
+* The default dbplyr engine reports edges it used to drop. With
+  `include_indirect = TRUE` these are the columns of a `filter()` right
+  after a left or inner join, which dbplyr 2.6 stores on the join, and
+  those of a filter on the right-hand table of `semi_join()` or
+  `anti_join()`. With or without it, the ordering column is a source of
+  an aggregate that has a `window_frame()`, and of a windowed
+  `str_flatten()`. A join written with `sql_on` falls back to sqlglot
+  under `include_indirect`, as raw SQL in `filter()` already did.
+  `anyNA()`, `cor()`, `cov()`, and `prod()` classify as aggregations.
+
 * The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it,
   with identity hops transparent, the rule the R walkers already
