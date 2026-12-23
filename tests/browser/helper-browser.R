@@ -323,6 +323,8 @@ press_key <- function(page, key) {
   known <- list(
     Escape = list(code = "Escape", windowsVirtualKeyCode = 27),
     Enter = list(code = "Enter", windowsVirtualKeyCode = 13),
+    ArrowUp = list(code = "ArrowUp", windowsVirtualKeyCode = 38),
+    ArrowDown = list(code = "ArrowDown", windowsVirtualKeyCode = 40),
     " " = list(code = "Space", windowsVirtualKeyCode = 32)
   )
   for (type in c("keyDown", "keyUp")) {

@@ -193,6 +193,32 @@ function listColumns(columns) {
   return columns.length > max ? names + ', and ' + (columns.length - max) + ' more' : names;
 }
 
+// Columns whose name contains the query: the whole name first, then names
+// that start with it, then the rest, each from left to right and top to
+// bottom. A query with a dot is looked for in table.column too.
+function searchColumns(nodes, query) {
+  var q = query.trim().toLowerCase();
+  if (!q) {
+    return [];
+  }
+  var ranked = [[], [], []];
+  nodes.slice().sort(function(a, b) {
+    return a.position.x - b.position.x || a.position.y - b.position.y;
+  }).forEach(function(node) {
+    columnsOf(node).forEach(function(col) {
+      var names = q.indexOf('.') === -1 ? [col] : [col, node.id + '.' + col];
+      var rank = Math.min.apply(null, names.map(function(name) {
+        var at = name.toLowerCase().indexOf(q);
+        return at === -1 ? 3 : at > 0 ? 2 : name.length > q.length ? 1 : 0;
+      }));
+      if (rank < 3) {
+        ranked[rank].push({ nodeId: node.id, column: col });
+      }
+    });
+  });
+  return ranked[0].concat(ranked[1], ranked[2]);
+}
+
 // The edges to draw for a graph, given the columns folded away in each
 // table. Two kinds of edge share a line. R connects an indirect source to
 // every output column of the table it shapes, which buries a long table in
@@ -526,6 +552,161 @@ function legendPanel(React, Panel, theme, presentTypes, hasIndirect) {
   }, children);
 }
 
+// Box listing the columns that match what is typed. Arrow keys move through
+// the list, Enter or a click picks a column, and the box stays open for the
+// next search. A component, so typing re-renders the box and not the graph.
+function SearchPanel(props) {
+  var React = window.ReactFlowBundle.React;
+  var colors = props.themeColors;
+  var queryState = React.useState('');
+  var query = queryState[0];
+  var setQuery = queryState[1];
+  var activeState = React.useState(0);
+  var active = activeState[0];
+  var setActive = activeState[1];
+  var input = React.useRef(null);
+  var list = React.useRef(null);
+
+  // Take the focus while open, and hand it back to the magnifier unless it
+  // has moved on by then
+  React.useEffect(function() {
+    var opener = document.activeElement;
+    input.current.focus({ preventScroll: true });
+    return function() {
+      if (opener && document.activeElement === document.body) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  var matches = searchColumns(props.nodes, query);
+  var shown = matches.slice(0, 50);
+  var count = '';
+  if (query.trim()) {
+    count = matches.length === 0 ? 'No match'
+      : matches.length === 1 ? '1 match' : matches.length + ' matches';
+  }
+  function optionId(i) {
+    return props.id + '-option-' + i;
+  }
+  function onKeyDown(event) {
+    var step = { ArrowDown: 1, ArrowUp: shown.length - 1 }[event.key];
+    if (shown.length === 0 || (step === undefined && event.key !== 'Enter')) {
+      return;
+    }
+    event.preventDefault();
+    if (event.key === 'Enter') {
+      props.onPick(shown[active]);
+      return;
+    }
+    var next = (active + step) % shown.length;
+    setActive(next);
+    list.current.children[next].scrollIntoView({ block: 'nearest' });
+  }
+  var clip = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+  return React.createElement(props.Panel, {
+    position: 'top-left',
+    style: {
+      // Clear of the zoom controls on the left and the legend on the right;
+      // in a short widget the list gives up height
+      margin: '10px 0 0 52px',
+      width: 'min(240px, calc(100% - 170px))',
+      maxHeight: 'calc(100% - 20px)',
+      display: 'flex',
+      flexDirection: 'column',
+      background: colors.nodeBg,
+      border: '1px solid ' + colors.legendBorder,
+      color: colors.legendText,
+      borderRadius: '6px',
+      fontSize: '12px',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.15)'
+    }
+  },
+    React.createElement('div', {
+      style: { flex: 'none', display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 10px' }
+    },
+      React.createElement('input', {
+        ref: input,
+        value: query,
+        placeholder: 'Find a column',
+        spellCheck: false,
+        autoComplete: 'off',
+        role: 'combobox',
+        'aria-label': 'Find a column',
+        'aria-expanded': shown.length > 0,
+        'aria-controls': props.id,
+        'aria-activedescendant': shown.length > 0 ? optionId(active) : undefined,
+        onChange: function(event) {
+          setQuery(event.target.value);
+          setActive(0);
+        },
+        onKeyDown: onKeyDown,
+        style: {
+          flex: 1, minWidth: 0, padding: 0, border: 'none', outline: 'none',
+          background: 'transparent', color: 'inherit', font: 'inherit'
+        }
+      }),
+      React.createElement('span', {
+        'aria-live': 'polite',
+        style: { flex: 'none', opacity: 0.7 }
+      }, count)
+    ),
+    shown.length > 0
+      ? React.createElement('div', {
+          // A new query starts at the top of its list
+          key: query,
+          ref: list,
+          id: props.id,
+          role: 'listbox',
+          // Picking with the mouse leaves the focus in the box
+          onMouseDown: function(event) { event.preventDefault(); },
+          style: {
+            maxHeight: '220px',
+            overflowY: 'auto',
+            padding: '4px 0',
+            borderTop: '1px solid ' + colors.legendBorder
+          }
+        },
+          shown.map(function(match, i) {
+            return React.createElement('div', {
+              key: match.nodeId + '\u0000' + match.column,
+              id: optionId(i),
+              role: 'option',
+              'aria-selected': i === active,
+              title: match.nodeId + '.' + match.column,
+              onMouseEnter: function() { setActive(i); },
+              onClick: function() {
+                setActive(i);
+                props.onPick(match);
+              },
+              style: {
+                display: 'flex',
+                gap: '8px',
+                padding: '4px 10px',
+                cursor: 'pointer',
+                background: i === active ? colors.selectedBg : 'transparent'
+              }
+            },
+              React.createElement('span', {
+                style: Object.assign({ fontWeight: 600 }, clip)
+              }, match.column),
+              React.createElement('span', {
+                style: Object.assign({ flex: 1, minWidth: '40px', textAlign: 'right', opacity: 0.7 }, clip)
+              }, match.nodeId)
+            );
+          }),
+          matches.length > shown.length
+            ? React.createElement('div', {
+                style: { padding: '4px 10px', opacity: 0.7 }
+              }, (matches.length - shown.length) + ' more')
+            : null
+        )
+      : null
+  );
+}
+
 // Renders the whole graph to a PNG and hands it to the browser as a
 // download. Runs outside React off the instance captured by onInit.
 function exportPng(el, state, theme) {
@@ -602,6 +783,7 @@ function renderReactFlow(el, x, width, height, state) {
   var defaultEdgeType = LineageEdge ? 'lineage' : 'smoothstep';
 
   var opts = x.options || {};
+  var canSearch = !!(opts.searchButton !== false && ControlButton && Panel);
 
   el.style.width = '100%';
   // htmlwidgets sets an inline height on el; default only when embedding
@@ -874,10 +1056,37 @@ function renderReactFlow(el, x, width, height, state) {
         setEdgeTip(null);
       }, []);
 
-      // Escape releases the traced cone from anywhere on the page
+      var searchOpenState = useState(false);
+      var searchOpen = searchOpenState[0];
+      var setSearchOpen = searchOpenState[1];
+
+      // Trace a column the search found and bring it to the middle, close
+      // enough to read. One that is folded away is found at its fold row
+      function showColumn(match) {
+        var folded = display.folded[match.nodeId] || [];
+        var handleId = folded.indexOf(match.column) === -1 ? match.column : FOLD_HANDLE;
+        var node = state.flow.getInternalNode(match.nodeId);
+        var handle = node.internals.handleBounds.source.find(function(h) {
+          return h.id === handleId;
+        });
+        setSelectedColumn({ nodeId: match.nodeId, handleId: match.column });
+        state.flow.setCenter(
+          node.internals.positionAbsolute.x + node.measured.width / 2,
+          node.internals.positionAbsolute.y + handle.y + handle.height / 2,
+          { zoom: Math.max(1, state.flow.getZoom()), duration: 300 }
+        );
+      }
+
+      // Escape works from anywhere on the page. It closes the search first
+      // and releases the traced cone the next time
       useEffect(function() {
         function onKeyDown(event) {
-          if (event.key === 'Escape') {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          if (searchOpen) {
+            setSearchOpen(false);
+          } else {
             setSelectedColumn(null);
           }
         }
@@ -885,7 +1094,7 @@ function renderReactFlow(el, x, width, height, state) {
         return function() {
           document.removeEventListener('keydown', onKeyDown);
         };
-      }, []);
+      }, [searchOpen]);
 
       // Resolved theme. "auto" tracks prefers-color-scheme live; resolving
       // it here rather than passing colorMode "system" keeps React Flow's
@@ -1128,6 +1337,22 @@ function renderReactFlow(el, x, width, height, state) {
         React.createElement(
           Controls,
           { showInteractive: false },
+          canSearch
+            ? React.createElement(ControlButton, {
+                onClick: function() { setSearchOpen(!searchOpen); },
+                title: 'Find a column',
+                'aria-label': 'Find a column',
+                'aria-expanded': searchOpen
+              }, React.createElement('svg', {
+                width: 14, height: 14, viewBox: '0 0 24 24',
+                stroke: 'currentColor', strokeWidth: 2.5, strokeLinecap: 'round',
+                // React Flow's stylesheet fills the icons in its buttons
+                style: { fill: 'none' }
+              },
+                React.createElement('circle', { key: 'lens', cx: 10.5, cy: 10.5, r: 6.5 }),
+                React.createElement('path', { key: 'grip', d: 'M15.5 15.5L21 21' })
+              ))
+            : null,
           opts.exportButton !== false && canExportPng
             ? React.createElement(ControlButton, {
                 onClick: function() { exportPng(el, state, theme); },
@@ -1156,6 +1381,15 @@ function renderReactFlow(el, x, width, height, state) {
           : null,
         opts.legend !== false && Panel
           ? legendPanel(React, Panel, theme, presentTypes, hasIndirect)
+          : null,
+        searchOpen
+          ? React.createElement(SearchPanel, {
+              Panel: Panel,
+              id: el.id + '-search',
+              nodes: nodes,
+              themeColors: themeColors,
+              onPick: showColumn
+            })
           : null,
         // Rendered outside .react-flow__viewport, so it neither scales
         // with zoom nor lands in PNG exports. A hovered column wins over a
@@ -1504,6 +1738,7 @@ if (typeof module !== 'undefined' && module.exports) {
     compactLayout: compactLayout,
     foldLabel: foldLabel,
     listColumns: listColumns,
+    searchColumns: searchColumns,
     buildDisplay: buildDisplay,
     computeLaneFractions: computeLaneFractions,
     buildAdjacency: buildAdjacency,

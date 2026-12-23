@@ -40,16 +40,23 @@ test_that("widget options ride the payload", {
   w <- lineage_flow(list(), list())
   expect_identical(
     w$x$options,
-    list(minimap = FALSE, legend = TRUE, theme = "light", exportButton = TRUE, foldOver = 15)
+    list(
+      minimap = FALSE, legend = TRUE, theme = "light", exportButton = TRUE,
+      foldOver = 15, searchButton = TRUE
+    )
   )
 
   w <- lineage_flow(
     list(), list(),
-    minimap = TRUE, legend = FALSE, theme = "dark", export_button = FALSE, fold_over = 40
+    minimap = TRUE, legend = FALSE, theme = "dark", export_button = FALSE,
+    fold_over = 40, search_button = FALSE
   )
   expect_identical(
     w$x$options,
-    list(minimap = TRUE, legend = FALSE, theme = "dark", exportButton = FALSE, foldOver = 40)
+    list(
+      minimap = TRUE, legend = FALSE, theme = "dark", exportButton = FALSE,
+      foldOver = 40, searchButton = FALSE
+    )
   )
 
   expect_error(lineage_flow(list(), list(), theme = "sepia"), "arg")

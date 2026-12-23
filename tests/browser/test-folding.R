@@ -29,7 +29,7 @@ test_that("tables only fold past fold_over", {
   expect_length(js(page, "__t.rows('output')"), 5)
 
   page <- local_widget_page(folding_widget(fold_over = Inf))
-  expect_equal(js(page, "__t.all('[aria-expanded]').length"), 0)
+  expect_equal(js(page, "__t.all('.react-flow__node [aria-expanded]').length"), 0)
   expect_length(js(page, "__t.rows('output')"), 8)
   expect_edges_on_handles(page)
 })

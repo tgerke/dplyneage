@@ -14,7 +14,8 @@ lineage_flow(
   legend = TRUE,
   theme = c("light", "dark", "auto"),
   export_button = TRUE,
-  fold_over = 15
+  fold_over = 15,
+  search_button = TRUE
 )
 }
 \arguments{
@@ -48,6 +49,9 @@ button that downloads the diagram as a PNG.}
 
 \item{fold_over}{Fold the unchanged columns of tables with more than
 this many columns (see Details). \code{Inf} never folds.}
+
+\item{search_button}{If \code{TRUE} (the default), the zoom controls gain a
+button that opens a column search.}
 }
 \value{
 An htmlwidget that prints in the RStudio viewer, R Markdown /
@@ -88,6 +92,11 @@ So do columns that filter, join, group, or sort a table, if the lineage
 was extracted with \code{include_indirect = TRUE}. Edges made with
 \code{\link[=create_column_edge]{create_column_edge()}} do not record a transformation, so a diagram
 built by hand never folds.
+
+The magnifier in the zoom controls opens a column search. It lists the
+columns whose names contain the typed text, and picking one zooms to it
+and traces it. To search within one table, start with its name and a
+dot, as in \code{orders.amount}.
 }
 \examples{
 # Build a small diagram by hand

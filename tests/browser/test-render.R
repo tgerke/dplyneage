@@ -110,17 +110,22 @@ test_that("a hand-built edge can still ask for moving dashes", {
   expect_identical(edge_dashes(page, example$edges[[2]]$id), "none")
 })
 
-test_that("legend, minimap, and export button follow their options", {
+test_that("legend, minimap, and the search and export buttons follow their options", {
   page <- local_widget_page(lineage_example())
   expect_false(is.null(js(page, "__t.legend()")))
   expect_equal(js(page, "__t.all('.react-flow__minimap').length"), 0)
   expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Download PNG\"]').length"), 1)
+  expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Find a column\"]').length"), 1)
 
   example <- lineage_example()$x
   page <- local_widget_page(
-    lineage_flow(example$nodes, example$edges, legend = FALSE, minimap = TRUE, export_button = FALSE)
+    lineage_flow(
+      example$nodes, example$edges,
+      legend = FALSE, minimap = TRUE, export_button = FALSE, search_button = FALSE
+    )
   )
   expect_null(js(page, "__t.legend()"))
   expect_equal(js(page, "__t.all('.react-flow__minimap').length"), 1)
   expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Download PNG\"]').length"), 0)
+  expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Find a column\"]').length"), 0)
 })

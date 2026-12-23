@@ -268,6 +268,48 @@ describe('fold labels', () => {
   });
 });
 
+describe('searchColumns', () => {
+  const nodes = [
+    table('mart', 'target', ['revenue', 'gross_revenue', 'region'], 800, 0),
+    table('orders', 'source', ['order_id', 'Revenue', 'Sales.Rep'], 0, 100),
+    table('customers', 'source', ['customer_id', 'region'], 0, 0)
+  ];
+  const found = (query) => lf.searchColumns(nodes, query).map((m) => m.nodeId + '.' + m.column);
+
+  test('puts the whole name first, then names that start with the query', () => {
+    assert.deepEqual(found('revenue'), ['orders.Revenue', 'mart.revenue', 'mart.gross_revenue']);
+    assert.deepEqual(found('re'), [
+      'customers.region', 'orders.Revenue', 'mart.revenue', 'mart.region',
+      'orders.Sales.Rep', 'mart.gross_revenue'
+    ]);
+  });
+
+  test('goes left to right, then top to bottom, among equally good matches', () => {
+    assert.deepEqual(found('_id'), ['customers.customer_id', 'orders.order_id']);
+    assert.deepEqual(found('region'), ['customers.region', 'mart.region']);
+  });
+
+  test('a dot matches the table along with the column', () => {
+    assert.deepEqual(found('mart.re'), ['mart.revenue', 'mart.region']);
+    assert.deepEqual(found('orders.').length, 3);
+  });
+
+  test('a column with a dot in its name is still found by it', () => {
+    assert.deepEqual(found('sales.r'), ['orders.Sales.Rep']);
+  });
+
+  test('ignores case and outer spaces, and finds nothing for an empty query', () => {
+    assert.deepEqual(found(' REGION '), found('region'));
+    assert.deepEqual(found('  '), []);
+    assert.deepEqual(found('nope'), []);
+  });
+
+  test('leaves the nodes in their own order', () => {
+    found('re');
+    assert.deepEqual(nodes.map((n) => n.id), ['mart', 'orders', 'customers']);
+  });
+});
+
 describe('buildDisplay', () => {
   const kind = (transformation, transformations) => ({
     style: { stroke: '#94a3b8', strokeDasharray: '6 4' },
