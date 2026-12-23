@@ -102,12 +102,18 @@ function columnsOf(node) {
   return [].concat(cols).map(String);
 }
 
+// An empty lookup by table name. A plain object already answers to
+// "constructor" and the like, which a table can be called.
+function byTable() {
+  return Object.create(null);
+}
+
 // The columns to fold in each table with more than `foldOver` of them: the
 // ones that every direct edge passes along under the same name. A rename is
 // classed identity as well, but it is worth seeing, and so is a column that
 // computes another one or shapes a whole table.
 function findFolds(nodes, edges, foldOver) {
-  var folds = {};
+  var folds = byTable();
   // R's Inf arrives as null
   if (typeof foldOver !== 'number') {
     return folds;
@@ -231,11 +237,11 @@ function searchColumns(nodes, query) {
 // maps each lineage edge to the edge drawn for it: traces and hovers walk
 // the lineage, then light up the drawing.
 function buildDisplay(edges, folded) {
-  folded = folded || {};
+  folded = folded || byTable();
   var drawn = [];
   var drawnAs = {};
   var merged = {};
-  var tableTargets = {};
+  var tableTargets = byTable();
   function handleFor(nodeId, column) {
     return folded[nodeId] && folded[nodeId].indexOf(column) !== -1 ? FOLD_HANDLE : column;
   }
@@ -292,7 +298,7 @@ function computeLaneFractions(nodes, edges) {
   });
 
   // Distinct target columns per target node
-  var groups = {};
+  var groups = byTable();
   edges.forEach(function(edge) {
     if (!groups[edge.target]) {
       groups[edge.target] = [];
@@ -373,7 +379,7 @@ function computeCone(adjacency, selected) {
   var edgeIds = {};
   walkCone(adjacency.out, startKey, columnKeys, edgeIds);
   walkCone(adjacency.inn, startKey, columnKeys, edgeIds);
-  var nodeIds = {};
+  var nodeIds = byTable();
   Object.keys(columnKeys).forEach(function(key) {
     nodeIds[key.split('\u0000')[0]] = true;
   });
@@ -836,7 +842,7 @@ function renderReactFlow(el, x, width, height, state) {
 
   // The drawing when the viewer has opened the folds of these tables
   function displayWith(opened) {
-    var folded = {};
+    var folded = byTable();
     Object.keys(folds).forEach(function(nodeId) {
       if (!opened[nodeId]) {
         folded[nodeId] = folds[nodeId];
@@ -894,7 +900,7 @@ function renderReactFlow(el, x, width, height, state) {
       var setNodes = nodesState[1];
 
       // Long tables whose fold the viewer has opened, by node id
-      var openedState = useState({});
+      var openedState = useState(byTable);
       var opened = openedState[0];
       var setOpened = openedState[1];
       var display = useMemo(function() {
@@ -909,7 +915,7 @@ function renderReactFlow(el, x, width, height, state) {
       // the same amount. The viewport stays put, and with it the fold row
       // under the pointer.
       function toggleFold(nodeId) {
-        var next = Object.assign({}, opened);
+        var next = Object.assign(byTable(), opened);
         next[nodeId] = !opened[nodeId];
         var growth = SVG_ROW_H * folds[nodeId].length * (next[nodeId] ? 1 : -1);
         setOpened(next);

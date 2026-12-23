@@ -130,19 +130,21 @@ function table(id, tableType, columns, x, y) {
 }
 
 describe('findFolds', () => {
+  // Spread, because deepEqual also compares prototypes and the lookup has none
+  const foldsIn = (nodes, edges, foldOver) => ({ ...lf.findFolds(nodes, edges, foldOver) });
   const identity = (source, from, target, to) => lineageEdge(source, from, target, to, 'identity', from);
 
   test('folds the columns passed along under the same name, in table order', () => {
     const nodes = [table('s', 'source', ['a', 'b', 'c']), table('t', 'target', ['c', 'b', 'a'])];
     const edges = ['a', 'b', 'c'].map((col) => identity('s', col, 't', col));
-    assert.deepEqual(lf.findFolds(nodes, edges, 2), { s: ['a', 'b', 'c'], t: ['c', 'b', 'a'] });
+    assert.deepEqual(foldsIn(nodes, edges, 2), { s: ['a', 'b', 'c'], t: ['c', 'b', 'a'] });
   });
 
   test('only tables with more columns than the limit fold', () => {
     const nodes = [table('s', 'source', ['a', 'b', 'c']), table('t', 'target', ['a', 'b'])];
     const edges = ['a', 'b'].map((col) => identity('s', col, 't', col));
-    assert.deepEqual(lf.findFolds(nodes, edges, 2), { s: ['a', 'b'] });
-    assert.deepEqual(lf.findFolds(nodes, edges, 3), {});
+    assert.deepEqual(foldsIn(nodes, edges, 2), { s: ['a', 'b'] });
+    assert.deepEqual(foldsIn(nodes, edges, 3), {});
   });
 
   test('without a number for a limit nothing folds', () => {
@@ -150,14 +152,14 @@ describe('findFolds', () => {
     const edges = ['a', 'b'].map((col) => identity('s', col, 't', col));
     assert.deepEqual(Object.keys(lf.findFolds(nodes, edges, 0)), ['s', 't']);
     // R's Inf arrives as null, and a payload from before folding has no limit
-    assert.deepEqual(lf.findFolds(nodes, edges, null), {});
-    assert.deepEqual(lf.findFolds(nodes, edges, undefined), {});
+    assert.deepEqual(foldsIn(nodes, edges, null), {});
+    assert.deepEqual(foldsIn(nodes, edges, undefined), {});
   });
 
   test('a rename is classed identity but stays visible at both ends', () => {
     const nodes = [table('s', 'source', ['a', 'b', 'arm']), table('t', 'target', ['a', 'b', 'trt'])];
     const edges = [identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'b'), identity('s', 'arm', 't', 'trt')];
-    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b'] });
+    assert.deepEqual(foldsIn(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b'] });
   });
 
   test('a column that is passed along and also computes another stays visible', () => {
@@ -167,7 +169,7 @@ describe('findFolds', () => {
       lineageEdge('s', 'age', 't', 'older', 'transformation', 'age + 1')
     ];
     // t.age itself arrives unchanged, so it folds there
-    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'age'] });
+    assert.deepEqual(foldsIn(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'age'] });
   });
 
   test('a column that filters, joins, groups, or sorts a table stays visible', () => {
@@ -177,7 +179,7 @@ describe('findFolds', () => {
         identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'b'), identity('s', 'k', 't', 'k'),
         lineageEdge('s', 'k', 't', 'a', kind), lineageEdge('s', 'k', 't', 'b', kind)
       ];
-      assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'k'] }, kind);
+      assert.deepEqual(foldsIn(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'k'] }, kind);
     });
   });
 
@@ -192,23 +194,23 @@ describe('findFolds', () => {
       identity('m', 'a', 't', 'a'), identity('m', 'b', 't', 'b'), identity('m', 'n', 't', 'n')
     ];
     // m makes n and passes it on; t receives it unchanged
-    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], m: ['a', 'b'], t: ['a', 'b', 'n'] });
+    assert.deepEqual(foldsIn(nodes, edges, 0), { s: ['a', 'b'], m: ['a', 'b'], t: ['a', 'b', 'n'] });
   });
 
   test('one unchanged column is not worth a row', () => {
     const nodes = [table('s', 'source', ['a', 'b']), table('t', 'target', ['a', 'c'])];
     const edges = [identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'c')];
-    assert.deepEqual(lf.findFolds(nodes, edges, 0), {});
+    assert.deepEqual(foldsIn(nodes, edges, 0), {});
   });
 
   test('unclassified edges, as in a diagram built by hand, never fold', () => {
     const nodes = [table('s', 'source', ['a', 'b']), table('t', 'target', ['a', 'b'])];
     const edges = [edge('e1', 's', 'a', 't', 'a'), edge('e2', 's', 'b', 't', 'b')];
-    assert.deepEqual(lf.findFolds(nodes, edges, 0), {});
+    assert.deepEqual(foldsIn(nodes, edges, 0), {});
   });
 
   test('a scalar columns value and a node without data are handled', () => {
-    assert.deepEqual(lf.findFolds([{ id: 'n' }, { id: 'm', data: { columns: 'a' } }], [], 0), {});
+    assert.deepEqual(foldsIn([{ id: 'n' }, { id: 'm', data: { columns: 'a' } }], [], 0), {});
   });
 });
 
@@ -336,7 +338,7 @@ describe('buildDisplay', () => {
     assert.equal(display.edges.length, 3);
     display.edges.forEach((drawn, i) => assert.equal(drawn, edges[i]));
     assert.deepEqual(display.drawnAs, { e1: 'e1', e2: 'e2', e3: 'e3' });
-    assert.deepEqual(display.tableTargets, {});
+    assert.deepEqual({ ...display.tableTargets }, {});
   });
 
   test('an indirect source is drawn once per target table, into the header', () => {
@@ -362,7 +364,7 @@ describe('buildDisplay', () => {
     // Every lineage edge maps to the line that stands for it, so a trace or
     // a hover can light it
     assert.deepEqual(display.drawnAs, { d1: 'd1', i1: 'i1', i2: 'i1', i3: 'i3', i4: 'i4' });
-    assert.deepEqual(display.tableTargets, { t: true, u: true });
+    assert.deepEqual({ ...display.tableTargets }, { t: true, u: true });
     assert.deepEqual(edges, before);
   });
 
@@ -472,7 +474,29 @@ describe('computeCone', () => {
     const cone = lf.computeCone(lf.buildAdjacency(edges), { nodeId: 'Z', handleId: 'z' });
     assert.deepEqual(Object.keys(cone.columnKeys), [key('Z', 'z')]);
     assert.deepEqual(cone.edgeIds, {});
-    assert.deepEqual(cone.nodeIds, { Z: true });
+    assert.deepEqual({ ...cone.nodeIds }, { Z: true });
+  });
+});
+
+// A plain object already has a constructor and a toString, so a lookup by
+// table name can find something that was never put there
+describe('tables named like JavaScript built-ins', () => {
+  const nodes = [table('constructor', 'source', ['a']), table('toString', 'target', ['a'], 400)];
+  const edges = [edge('e1', 'constructor', 'a', 'toString', 'a')];
+
+  test('fold and collect table edges only when they should', () => {
+    const folds = lf.findFolds(nodes, edges, 15);
+    assert.equal(folds.constructor, undefined);
+    const display = lf.buildDisplay(edges, folds);
+    assert.deepEqual(display.edges, edges);
+    assert.equal(display.tableTargets.toString, undefined);
+    assert.deepEqual(lf.buildDisplay(edges).edges, edges);
+  });
+
+  test('get a lane, and stay out of a cone that misses them', () => {
+    near(lf.computeLaneFractions(nodes, edges)[key('toString', 'a')], 0.5);
+    const cone = lf.computeCone(lf.buildAdjacency([]), { nodeId: 'toString', handleId: 'a' });
+    assert.equal(cone.nodeIds.constructor, undefined);
   });
 });
 

@@ -72,6 +72,10 @@ filed as tiered issues on GitHub.
 * The bundled React Flow moves from 12.10.0 to 12.12.1. Diagrams look the
   same.
 
+* `lineage_flow()` draws tables named `constructor`, `valueOf`, and the
+  like. JavaScript objects come with those names built in, and an edge
+  into such a table used to blank the whole diagram.
+
 * The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it,
   with identity hops transparent, the rule the R walkers already

@@ -96,6 +96,31 @@ test_that("a fold opens from the keyboard", {
   expect_eventually(page, "__t.foldRow('dm').getAttribute('aria-expanded') === 'false'")
 })
 
+# A plain JavaScript object already has a constructor, so a lookup by table
+# name can find something that was never put there
+test_that("a table can be named like a JavaScript built-in", {
+  columns <- c("id", "sex", "race")
+  edges <- lapply(columns, function(column) {
+    edge <- create_column_edge("constructor", column, "valueOf", column)
+    edge$data <- list(transformation = "identity")
+    edge
+  })
+  nodes <- list(
+    create_table_node("constructor", columns),
+    create_table_node("valueOf", columns, x = 400, table_type = "target")
+  )
+  page <- local_widget_page(lineage_flow(nodes, edges))
+  expect_edges_on_handles(page)
+
+  page <- local_widget_page(
+    lineage_flow(nodes, edges, fold_over = 2),
+    folded = list(constructor = columns, valueOf = columns)
+  )
+  click_fold(page, "constructor")
+  expect_eventually(page, "__t.rows('constructor').length === 4")
+  expect_identical(page$problems$seen, character())
+})
+
 test_that("a fold row stands in for its columns in a trace", {
   page <- local_widget_page(folding_widget(), folded = folds)
   click_fold(page, "dm")
