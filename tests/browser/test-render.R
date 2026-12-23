@@ -145,3 +145,59 @@ test_that("legend, minimap, and the search and export buttons follow their optio
   expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Download PNG\"]').length"), 0)
   expect_equal(js(page, "__t.all('.react-flow__controls button[title=\"Find a column\"]').length"), 0)
 })
+
+test_that("no line runs into a column it has nothing to do with", {
+  page <- local_widget_page(growing_widget())
+
+  # id and its three neighbors go one row up, and each would otherwise leave
+  # orders where the next one enters output
+  expect_lines_apart(page)
+  expect_edges_on_handles(page)
+})
+
+test_that("no line runs through a label", {
+  # The target sits as far below its source as a label sits above its line
+  page <- local_widget_page(lineage_flow(
+    list(
+      create_table_node("orders", "amount"),
+      create_table_node("summary", "total", x = 400, y = 10, table_type = "target")
+    ),
+    list(create_column_edge("orders", "amount", "summary", "total", label = "sum(amount)"))
+  ))
+  label <- js(page, "(function() {
+    var text = document.querySelector('.react-flow__edgelabel-renderer > div').getBoundingClientRect();
+    var canvas = document.querySelector('.react-flow__viewport').getBoundingClientRect();
+    return (text.top + text.height / 2 - canvas.top) / __t.zoom();
+  })()")
+  line <- drawn_lines(page)[[1]]
+
+  expect_equal(line$to - label, 10, tolerance = 0.05)
+  expect_gt(abs(line$from - label), 6)
+})
+
+test_that("tables joined by straight lines are left level", {
+  skip_if_not_installed("dplyr")
+  skip_if_not_installed("dbplyr", "2.5.0")
+  lineage <- dbplyr::tbl_lazy(data.frame(id = 1L, name = "x"), name = "people") |>
+    dplyr::filter(id > 0) |>
+    extract_lineage(engine = "r")
+  page <- local_widget_page(lineage_flow(lineage))
+
+  expect_identical(js(page, "__t.position('people').y"), js(page, "__t.position('output').y"))
+})
+
+test_that("a line that skips a table turns after it, not behind it", {
+  page <- local_widget_page(skipping_widget())
+
+  behind <- js(page, "(function() {
+    var middle = __t.position('daily').x;
+    return { from: middle, to: middle + __t.node('daily').offsetWidth };
+  })()")
+  skipping <- Filter(
+    function(line) line$source == "orders" && line$target == "report" && abs(line$from - line$to) > 1,
+    drawn_lines(page)
+  )
+  expect_gt(length(skipping), 0)
+  for (line in skipping) expect_gt(line$turn, behind$to)
+  expect_lines_apart(page)
+})

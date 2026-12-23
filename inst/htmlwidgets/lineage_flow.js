@@ -279,52 +279,190 @@ function buildDisplay(edges, folded) {
   return { edges: drawn, drawnAs: drawnAs, tableTargets: tableTargets, folded: folded };
 }
 
-// Assign each target column its own vertical "lane" (a fraction of the
-// horizontal span between source and target) so parallel smoothstep edges
-// don't draw on top of each other. Edges fanning into the same target
-// column share a lane deliberately, so they read as a merge.
-function computeLaneFractions(nodes, edges) {
-  var columnOrder = {};
-  nodes.forEach(function(node) {
-    var cols = (node.data && node.data.columns) || [];
-    if (!Array.isArray(cols)) {
-      cols = [cols];
+// The nodes with the rows they show as their columns: a fold row first, then
+// what is not folded away
+function visibleRows(nodes, folds, folded) {
+  return nodes.map(function(node) {
+    if (!folds[node.id]) {
+      return node;
     }
-    var lookup = {};
-    lookup[TABLE_HANDLE] = -2;
-    lookup[FOLD_HANDLE] = -1;
-    cols.forEach(function(col, i) { lookup[col] = i; });
-    columnOrder[node.id] = lookup;
+    var hidden = folded[node.id] || [];
+    return Object.assign({}, node, {
+      data: Object.assign({}, node.data, {
+        columns: [FOLD_HANDLE].concat(columnsOf(node).filter(function(col) {
+          return hidden.indexOf(col) === -1;
+        }))
+      })
+    });
+  });
+}
+
+// How far down each table moves to keep lines off rows they have nothing to
+// do with. Rows of neighboring tables are often level, and where one line
+// leaves a table on the level where another enters the next, the two read as
+// one. A line must not run through the label on another either. Takes the
+// rows and edges as drawn.
+function rowOffsets(nodes, edges) {
+  var apart = SVG_ROW_H / 4;
+  var offsets = byTable();
+  var byId = byTable();
+  var joined = {};
+  var entered = {};
+  var labeled = {};
+  nodes.forEach(function(node) {
+    offsets[node.id] = 0;
+    byId[node.id] = node;
+  });
+  edges.forEach(function(edge) {
+    var row = edge.target + '\u0000' + edge.targetHandle;
+    joined[[edge.source, edge.sourceHandle, row].join('\u0000')] = true;
+    entered[row] = true;
+    labeled[row] = labeled[row] || !!edge.label;
   });
 
-  // Distinct target columns per target node
-  var groups = byTable();
+  // Left to right, so the tables that a table's lines come from have moved
+  nodes.slice().sort(function(a, b) {
+    return a.position.x - b.position.x;
+  }).forEach(function(node) {
+    // Plain nodes have no rows to mistake, and tables stacked by hand can be
+    // too close together to move
+    if (columnsOf(node).length === 0 || nodes.some(function(other) {
+      var upper = other.position.y < node.position.y ? other : node;
+      var lower = upper === node ? other : node;
+      return other !== node && sameLayer(other, node) &&
+        lower.position.y - upper.position.y - svgNodeHeight(upper) < SVG_ROW_H;
+    })) {
+      return;
+    }
+
+    var arriving = {};
+    edges.forEach(function(edge) {
+      var source = byId[edge.source];
+      var target = byId[edge.target];
+      if (!source || !target || sameLayer(source, node) || source.position.x > node.position.x) {
+        return;
+      }
+      var passes = !sameLayer(target, node) && target.position.x > node.position.x;
+      if (!passes && !sameLayer(target, node)) {
+        return;
+      }
+      var key = edge.source + '\u0000' + edge.sourceHandle;
+      arriving[key] = {
+        y: svgAnchorY(source, edge.sourceHandle) + offsets[source.id],
+        // It runs on behind this table, so it can meet any of the rows
+        passes: passes || !!(arriving[key] && arriving[key].passes)
+      };
+    });
+
+    var lines = Object.keys(arriving).map(function(key) {
+      return { from: key, y: arriving[key].y, passes: arriving[key].passes };
+    });
+    var rows = [TABLE_HANDLE].concat(columnsOf(node)).map(function(handle) {
+      return { key: node.id + '\u0000' + handle, y: svgAnchorY(node, handle) };
+    });
+    function closeness(offset) {
+      var sum = 0;
+      lines.forEach(function(line) {
+        rows.forEach(function(row) {
+          var above = row.y + offset - line.y;
+          if (Math.abs(above) < apart && (line.passes || entered[row.key]) &&
+              !joined[line.from + '\u0000' + row.key]) {
+            sum += apart - Math.abs(above);
+          }
+          if (labeled[row.key]) {
+            // 11px type, centered 10px above its line (LABEL_RISE in the bundle)
+            sum += Math.max(0, 6 - Math.abs(above - 10));
+          }
+        });
+      });
+      return sum;
+    }
+    // Half a row is clearest. Less will do where that meets other lines
+    var least = closeness(0);
+    [4, -3, 3, -2, 2, -1, 1].forEach(function(eighths) {
+      if (least === 0) {
+        return;
+      }
+      var offset = SVG_ROW_H * eighths / 8;
+      var sum = closeness(offset);
+      if (sum < least) {
+        least = sum;
+        offsets[node.id] = offset;
+      }
+    });
+  });
+  return offsets;
+}
+
+// Where each line turns: a "lane", as a fraction of the way from its source
+// to its target. Lines into one column turn together, so they read as a
+// merge. All others entering a layer get lanes of their own in the gap to
+// the left of it, so they don't draw on top of each other. A line that skips
+// a layer turns in that gap too, not behind the tables it passes. Takes the
+// rows and edges as drawn.
+function computeLaneFractions(nodes, edges) {
+  // What React Flow keeps out of a gap: a table's width, its handles, and
+  // 20px at either end of a line
+  var taken = SVG_NODE_W + 66;
+  var byId = byTable();
+  nodes.forEach(function(node) { byId[node.id] = node; });
+
+  var lanes = {};
   edges.forEach(function(edge) {
-    if (!groups[edge.target]) {
-      groups[edge.target] = [];
+    var source = byId[edge.source];
+    var target = byId[edge.target];
+    if (!source || !target) {
+      return;
     }
-    if (groups[edge.target].indexOf(edge.targetHandle) === -1) {
-      groups[edge.target].push(edge.targetHandle);
+    var key = edge.target + '\u0000' + edge.targetHandle;
+    var lane = lanes[key] || (lanes[key] = {
+      target: target, y: svgAnchorY(target, edge.targetHandle), climb: 0, edges: []
+    });
+    lane.climb += svgAnchorY(source, edge.sourceHandle) - lane.y;
+    lane.edges.push(edge);
+  });
+
+  var gaps = [];
+  Object.keys(lanes).map(function(key) {
+    return lanes[key];
+  }).sort(function(a, b) {
+    return a.target.position.x - b.target.position.x;
+  }).forEach(function(lane) {
+    var gap = gaps[gaps.length - 1];
+    if (!gap || !sameLayer(gap[0].target, lane.target)) {
+      gaps.push(gap = []);
     }
+    gap.push(lane);
   });
 
   var fractions = {};
-  Object.keys(groups).forEach(function(target) {
-    var handles = groups[target];
-    var order = columnOrder[target] || {};
-    handles.sort(function(a, b) {
-      var ia = order[a] !== undefined ? order[a] : Infinity;
-      var ib = order[b] !== undefined ? order[b] : Infinity;
-      return ia - ib;
+  gaps.forEach(function(gap) {
+    // Left to right. Lines that run up turn first, top row first. Lines that
+    // run down follow, top row last. Any other order makes lines cross that
+    // keep their row order
+    gap.sort(function(a, b) {
+      var up = a.climb > 0;
+      if (up !== b.climb > 0) {
+        return up ? -1 : 1;
+      }
+      return up ? a.y - b.y : b.y - a.y;
     });
-    var n = handles.length;
-    handles.forEach(function(handle, idx) {
-      // Top target rows take the lanes nearest the target so elbows nest
-      // instead of crossing when sources and targets share row order
-      var i = n - 1 - idx;
-      // Spread across the middle of the corridor; a single lane sits at
-      // 0.5, matching a plain smoothstep edge
-      fractions[target + '\u0000' + handle] = 0.2 + 0.6 * (i + 1) / (n + 1);
+    // Spread across the middle of the gap, or all of it once the lanes would
+    // touch; a single lane sits at 0.5, matching a plain smoothstep edge
+    var spread = Math.min(1, Math.max(0.6, gap.length / 40));
+    gap.forEach(function(lane, i) {
+      var fraction = 0.5 + spread * ((i + 1) / (gap.length + 1) - 0.5);
+      var nearest = Math.min.apply(null, nodes.map(function(node) {
+        return lane.target.position.x - node.position.x;
+      }).filter(function(distance) {
+        return distance >= SVG_NODE_W;
+      }));
+      lane.edges.forEach(function(edge) {
+        var distance = lane.target.position.x - byId[edge.source].position.x;
+        fractions[edge.id] = distance > nearest
+          ? 1 - (1 - fraction) * Math.max(0, nearest - taken) / (distance - taken)
+          : fraction;
+      });
     });
   });
   return fractions;
@@ -830,11 +968,18 @@ function renderReactFlow(el, x, width, height, state) {
 
   var folds = findFolds(x.nodes || [], x.edges || [], opts.foldOver);
 
+  var placed = compactLayout(x.nodes || [], folds);
+  var offsets = rowOffsets(
+    visibleRows(placed, folds, folds),
+    buildDisplay(x.edges || [], folds).edges
+  );
+
   // Ensure nodes are connectable with default styling
-  var initialNodes = compactLayout(x.nodes || [], folds).map(function(node) {
+  var initialNodes = placed.map(function(node) {
     return Object.assign({}, node, {
       type: node.type || 'default',
-      draggable: true
+      draggable: true,
+      position: { x: node.position.x, y: node.position.y + offsets[node.id] }
     });
   });
 
@@ -870,15 +1015,15 @@ function renderReactFlow(el, x, width, height, state) {
     return edge.style && edge.style.strokeDasharray;
   });
 
-  function flowEdges(display) {
-    var laneFractions = computeLaneFractions(x.nodes || [], display.edges);
+  function flowEdges(display, nodes) {
+    var laneFractions = computeLaneFractions(
+      visibleRows(nodes, folds, display.folded),
+      display.edges
+    );
     return display.edges.map(function(edge) {
       var data = Object.assign({}, edge.data);
-      if (typeof data.laneFraction !== 'number') {
-        var lane = laneFractions[edge.target + '\u0000' + edge.targetHandle];
-        if (lane !== undefined) {
-          data.laneFraction = lane;
-        }
+      if (typeof data.laneFraction !== 'number' && laneFractions[edge.id] !== undefined) {
+        data.laneFraction = laneFractions[edge.id];
       }
       return Object.assign({}, edge, {
         type: edge.type || defaultEdgeType,
@@ -907,7 +1052,7 @@ function renderReactFlow(el, x, width, height, state) {
         return displayWith(opened);
       }, [opened]);
 
-      var edgesState = useState(function() { return flowEdges(display); });
+      var edgesState = useState(function() { return flowEdges(display, nodes); });
       var edges = edgesState[0];
       var setEdges = edgesState[1];
 
@@ -918,17 +1063,7 @@ function renderReactFlow(el, x, width, height, state) {
         var next = Object.assign(byTable(), opened);
         next[nodeId] = !opened[nodeId];
         var growth = SVG_ROW_H * folds[nodeId].length * (next[nodeId] ? 1 : -1);
-        setOpened(next);
-        setEdges(flowEdges(displayWith(next)));
-        // A row or an edge under the pointer may be gone now, and then
-        // nothing reports that the pointer has left it
-        setEdgeTip(null);
-        setHoveredHandle(function(hovered) {
-          var gone = hovered && hovered.nodeId === nodeId &&
-            folds[nodeId].indexOf(hovered.handleId) !== -1;
-          return gone ? null : hovered;
-        });
-        setNodes(function(nds) {
+        function grow(nds) {
           var table = nds.find(function(n) { return n.id === nodeId; });
           return nds.map(function(n) {
             if (!sameLayer(n, table) || n.position.y <= table.position.y) {
@@ -938,6 +1073,17 @@ function renderReactFlow(el, x, width, height, state) {
               position: { x: n.position.x, y: n.position.y + growth }
             });
           });
+        }
+        setOpened(next);
+        setNodes(grow);
+        setEdges(flowEdges(displayWith(next), grow(nodes)));
+        // A row or an edge under the pointer may be gone now, and then
+        // nothing reports that the pointer has left it
+        setEdgeTip(null);
+        setHoveredHandle(function(hovered) {
+          var gone = hovered && hovered.nodeId === nodeId &&
+            folds[nodeId].indexOf(hovered.handleId) !== -1;
+          return gone ? null : hovered;
         });
       }
 
@@ -1342,6 +1488,13 @@ function renderReactFlow(el, x, width, height, state) {
               setMoveVersion(function(v) { return v + 1; });
             }
           },
+          // Lanes follow from which way lines run, and a drag can turn that
+          onNodeDragStop: function(event, node, dragged) {
+            setEdges(flowEdges(display, nodes.map(function(n) {
+              var moved = dragged.find(function(d) { return d.id === n.id; });
+              return moved ? Object.assign({}, n, { position: moved.position }) : n;
+            })));
+          },
           onEdgeMouseEnter: onEdgeEnter,
           onEdgeMouseLeave: onEdgeLeave,
           fitView: true,
@@ -1603,16 +1756,7 @@ function renderSVG(el, x, width, height) {
   // Drawn as the interactive widget opens: long tables folded, with the
   // fold row standing in for its columns
   var folds = findFolds(nodes, edges, opts.foldOver);
-  nodes = compactLayout(nodes, folds).map(function(node) {
-    var fold = folds[node.id];
-    return !fold ? node : Object.assign({}, node, {
-      data: Object.assign({}, node.data, {
-        columns: [FOLD_HANDLE].concat(columnsOf(node).filter(function(col) {
-          return fold.indexOf(col) === -1;
-        }))
-      })
-    });
-  });
+  nodes = visibleRows(compactLayout(nodes, folds), folds, folds);
   var drawnEdges = buildDisplay(edges, folds).edges;
 
   // Frame the drawing around the actual content
@@ -1779,6 +1923,8 @@ if (typeof module !== 'undefined' && module.exports) {
     listColumns: listColumns,
     searchColumns: searchColumns,
     buildDisplay: buildDisplay,
+    visibleRows: visibleRows,
+    rowOffsets: rowOffsets,
     computeLaneFractions: computeLaneFractions,
     buildAdjacency: buildAdjacency,
     walkCone: walkCone,

@@ -178,3 +178,21 @@ test_that("the traced column is reported to Shiny as <id>_selected", {
   expect_eventually(page, paste0(last, "[1] === null"))
   expect_identical(page$problems$seen, character())
 })
+
+test_that("dragging a table past its source nests its lines the other way round", {
+  page <- local_widget_page(growing_widget())
+  # The passthrough columns run up at first, so the top row turns first
+  straight <- function(order) order[order %in% c("id", "qty", "price", "cost")]
+  expect_identical(straight(turn_order(page, "output")), c("id", "qty", "price", "cost"))
+
+  grip <- js(page, "(function() {
+    var header = __t.card('output').firstElementChild.getBoundingClientRect();
+    return { x: header.left + header.width / 2, y: header.top + header.height / 2 };
+  })()")
+  mouse_drag(page, grip, list(x = grip$x, y = grip$y + 250))
+
+  expect_eventually(page, "__t.position('output').y > __t.position('orders').y + 50")
+  Sys.sleep(0.3)
+  expect_identical(straight(turn_order(page, "output")), c("cost", "price", "qty", "id"))
+  expect_edges_on_handles(page)
+})

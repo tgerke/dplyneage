@@ -50,75 +50,6 @@ function edge(id, source, sourceHandle, target, targetHandle, extra) {
   return Object.assign({ id, source, sourceHandle, target, targetHandle }, extra);
 }
 
-describe('computeLaneFractions', () => {
-  test('a single target column takes the middle lane', () => {
-    const nodes = [{ id: 't', data: { columns: ['a'] } }];
-    const fractions = lf.computeLaneFractions(nodes, [edge('e1', 's', 'x', 't', 'a')]);
-    assert.deepEqual(Object.keys(fractions), [key('t', 'a')]);
-    near(fractions[key('t', 'a')], 0.5);
-  });
-
-  test('top rows take the lanes nearest the target, whatever the edge order', () => {
-    const nodes = [{ id: 't', data: { columns: ['a', 'b', 'c'] } }];
-    const edges = [
-      edge('e1', 's', 'x', 't', 'c'),
-      edge('e2', 's', 'y', 't', 'a'),
-      edge('e3', 's', 'z', 't', 'b')
-    ];
-    const fractions = lf.computeLaneFractions(nodes, edges);
-    near(fractions[key('t', 'a')], 0.2 + 0.6 * 3 / 4);
-    near(fractions[key('t', 'b')], 0.2 + 0.6 * 2 / 4);
-    near(fractions[key('t', 'c')], 0.2 + 0.6 * 1 / 4);
-    Object.values(fractions).forEach((f) => assert.ok(f > 0.2 && f < 0.8));
-  });
-
-  test('edges into the same target column share one lane', () => {
-    const nodes = [{ id: 't', data: { columns: ['a'] } }];
-    const edges = [edge('e1', 's1', 'x', 't', 'a'), edge('e2', 's2', 'y', 't', 'a')];
-    assert.deepEqual(Object.keys(lf.computeLaneFractions(nodes, edges)), [key('t', 'a')]);
-  });
-
-  test('handles missing from the declared columns sort last', () => {
-    const nodes = [{ id: 't', data: { columns: ['a'] } }];
-    const edges = [edge('e1', 's', 'x', 't', 'zz'), edge('e2', 's', 'y', 't', 'a')];
-    const fractions = lf.computeLaneFractions(nodes, edges);
-    assert.ok(fractions[key('t', 'a')] > fractions[key('t', 'zz')]);
-  });
-
-  test('a scalar columns value, as jsonlite unboxes it, is treated as one column', () => {
-    const nodes = [{ id: 't', data: { columns: 'a' } }];
-    const edges = [edge('e1', 's', 'x', 't', 'zz'), edge('e2', 's', 'y', 't', 'a')];
-    const fractions = lf.computeLaneFractions(nodes, edges);
-    assert.ok(fractions[key('t', 'a')] > fractions[key('t', 'zz')]);
-  });
-
-  test('targets without node data or without a node still get lanes', () => {
-    const fractions = lf.computeLaneFractions(
-      [{ id: 't' }],
-      [edge('e1', 's', 'x', 't', 'a'), edge('e2', 's', 'x', 'ghost', 'b')]
-    );
-    near(fractions[key('t', 'a')], 0.5);
-    near(fractions[key('ghost', 'b')], 0.5);
-  });
-
-  test('the header and the fold row sit above the columns, so their lanes are nearer the target', () => {
-    const nodes = [{ id: 't', data: { columns: ['a', 'b'] } }];
-    const fractions = lf.computeLaneFractions(nodes, [
-      edge('e1', 's', 'x', 't', 'b'),
-      edge('e2', 's', 'y', 't', lf.TABLE_HANDLE),
-      edge('e3', 's', 'z', 't', 'a'),
-      edge('e4', 's', 'w', 't', lf.FOLD_HANDLE)
-    ]);
-    assert.ok(fractions[key('t', lf.TABLE_HANDLE)] > fractions[key('t', lf.FOLD_HANDLE)]);
-    assert.ok(fractions[key('t', lf.FOLD_HANDLE)] > fractions[key('t', 'a')]);
-    assert.ok(fractions[key('t', 'a')] > fractions[key('t', 'b')]);
-  });
-
-  test('no edges means no lanes', () => {
-    assert.deepEqual(lf.computeLaneFractions([{ id: 't', data: { columns: ['a'] } }], []), {});
-  });
-});
-
 // An edge classified the way extract_lineage() classifies it
 function lineageEdge(source, sourceHandle, target, targetHandle, transformation, expression) {
   const id = [source, sourceHandle, target, targetHandle].join('.');
@@ -128,6 +59,222 @@ function lineageEdge(source, sourceHandle, target, targetHandle, transformation,
 function table(id, tableType, columns, x, y) {
   return { id, position: { x: x || 0, y: y || 0 }, data: { label: id, tableType, columns } };
 }
+
+describe('computeLaneFractions', () => {
+  const lanes = (nodes, edges) => lf.computeLaneFractions(nodes, edges);
+  // Where on the canvas a line turns. React Flow keeps 20px level at both
+  // ends, and its handles stick out of the tables
+  const turn = (nodes, e, fraction) => {
+    const start = nodes.find((n) => n.id === e.source).position.x + 235;
+    const end = nodes.find((n) => n.id === e.target).position.x - 31;
+    return start + (end - start) * fraction;
+  };
+
+  test('a single target column takes the middle lane', () => {
+    const nodes = [table('s', 'source', ['x'], 0), table('t', 'target', ['a'], 400)];
+    const fractions = lanes(nodes, [edge('e1', 's', 'x', 't', 'a')]);
+    assert.deepEqual(Object.keys(fractions), ['e1']);
+    near(fractions.e1, 0.5);
+  });
+
+  test('lines that run down turn nearer the target the higher their row, whatever the edge order', () => {
+    const nodes = [table('s', 'source', ['x', 'y', 'z'], 0, 0), table('t', 'target', ['a', 'b', 'c'], 400, 200)];
+    const fractions = lanes(nodes, [
+      edge('c', 's', 'z', 't', 'c'), edge('a', 's', 'x', 't', 'a'), edge('b', 's', 'y', 't', 'b')
+    ]);
+    near(fractions.a, 0.2 + 0.6 * 3 / 4);
+    near(fractions.b, 0.2 + 0.6 * 2 / 4);
+    near(fractions.c, 0.2 + 0.6 * 1 / 4);
+  });
+
+  test('lines that run up turn nearer the source the higher their row', () => {
+    const nodes = [table('s', 'source', ['x', 'y', 'z'], 0, 200), table('t', 'target', ['a', 'b', 'c'], 400, 0)];
+    const fractions = lanes(nodes, [
+      edge('c', 's', 'z', 't', 'c'), edge('a', 's', 'x', 't', 'a'), edge('b', 's', 'y', 't', 'b')
+    ]);
+    near(fractions.a, 0.2 + 0.6 * 1 / 4);
+    near(fractions.b, 0.2 + 0.6 * 2 / 4);
+    near(fractions.c, 0.2 + 0.6 * 3 / 4);
+  });
+
+  test('lines that run up turn before the ones that run down', () => {
+    const nodes = [
+      table('low', 'source', ['x', 'y'], 0, 300), table('high', 'source', ['z', 'w'], 0, -300),
+      table('t', 'target', ['a', 'b', 'c', 'd'], 400, 0)
+    ];
+    const f = lanes(nodes, [
+      edge('a', 'high', 'z', 't', 'a'), edge('b', 'high', 'w', 't', 'b'),
+      edge('c', 'low', 'x', 't', 'c'), edge('d', 'low', 'y', 't', 'd')
+    ]);
+    assert.deepEqual(Object.keys(f).sort((p, q) => f[p] - f[q]), ['c', 'd', 'b', 'a']);
+  });
+
+  test('edges into the same target column share one lane', () => {
+    const nodes = [
+      table('s1', 'source', ['x'], 0, 0), table('s2', 'source', ['y'], 0, 200), table('t', 'target', ['a', 'b'], 400, 50)
+    ];
+    const fractions = lanes(nodes, [
+      edge('e1', 's1', 'x', 't', 'a'), edge('e2', 's2', 'y', 't', 'a'), edge('e3', 's2', 'y', 't', 'b')
+    ]);
+    near(fractions.e1, fractions.e2);
+    assert.notEqual(fractions.e1, fractions.e3);
+  });
+
+  test('tables in one layer share the gap, so no two of their columns get the same lane', () => {
+    const nodes = [
+      table('s', 'source', ['x', 'y'], 0, 100), table('t1', 'target', ['a', 'b'], 400, 0), table('t2', 'target', ['c', 'd'], 430, 200)
+    ];
+    const f = lanes(nodes, [
+      edge('a', 's', 'x', 't1', 'a'), edge('b', 's', 'y', 't1', 'b'), edge('c', 's', 'x', 't2', 'c'), edge('d', 's', 'y', 't2', 'd')
+    ]);
+    assert.deepEqual(Object.values(f).sort().map((v) => Math.round(v * 100)), [32, 44, 56, 68]);
+  });
+
+  test('a crowded gap is used from end to end, so the lines in it stay apart', () => {
+    const columns = Array.from({ length: 40 }, (_, i) => 'c' + i);
+    const nodes = [table('s', 'source', columns, 0, 0), table('t', 'target', columns, 400, 100)];
+    const edges = columns.map((c) => edge(c, 's', c, 't', c));
+    const f = lanes(nodes, edges);
+    const turns = edges.map((e) => turn(nodes, e, f[e.id])).sort((a, b) => a - b);
+    turns.slice(1).forEach((x, i) => assert.ok(x - turns[i] > 3, 'only ' + (x - turns[i]) + 'px apart'));
+    assert.ok(turns[0] > 235 && turns[39] < 369);
+  });
+
+  test('a line that skips a layer turns in the gap before its target, among the others there', () => {
+    const nodes = [
+      table('s', 'source', ['x'], 0), table('m', 'transform', ['a'], 400), table('t', 'target', ['a', 'x'], 800)
+    ];
+    const edges = [edge('near', 'm', 'a', 't', 'a'), edge('far', 's', 'x', 't', 'x')];
+    const f = lanes(nodes, edges);
+    const turns = edges.map((e) => turn(nodes, e, f[e.id]));
+    turns.forEach((x) => assert.ok(x > 635 && x < 769, x + ' is outside the last gap'));
+    // Together they split it the way two lines from the near table would
+    near(Math.abs(turns[0] - turns[1]), 134 * 0.6 / 3);
+  });
+
+  test('tables too close for a lane still give a fraction within the line', () => {
+    const nodes = [
+      table('s', 'source', ['x'], 0), table('m', 'transform', ['a'], 400), table('t', 'target', ['x'], 620), table('u', 'target', ['x'], 900)
+    ];
+    const f = lanes(nodes, [
+      edge('skips', 's', 'x', 't', 'x'), edge('short', 'm', 'a', 't', 'x'), edge('back', 'u', 'x', 'm', 'a')
+    ]);
+    Object.values(f).forEach((v) => assert.ok(v >= 0 && v <= 1, v + ' is off the line'));
+  });
+
+  test('the header and the fold row count as the rows they are drawn as', () => {
+    const nodes = [
+      table('s', 'source', ['w', 'x', 'y', 'z'], 0, 300),
+      table('t', 'target', [lf.FOLD_HANDLE, 'a', 'b'], 400, 0)
+    ];
+    const f = lanes(nodes, [
+      edge('b', 's', 'x', 't', 'b'), edge('table', 's', 'y', 't', lf.TABLE_HANDLE),
+      edge('a', 's', 'z', 't', 'a'), edge('fold', 's', 'w', 't', lf.FOLD_HANDLE)
+    ]);
+    assert.deepEqual(Object.keys(f).sort((p, q) => f[p] - f[q]), ['table', 'fold', 'a', 'b']);
+  });
+
+  test('a scalar columns value, as jsonlite unboxes it, is treated as one column', () => {
+    const nodes = [table('s', 'source', 'x', 0), table('t', 'target', 'a', 400)];
+    near(lanes(nodes, [edge('e1', 's', 'x', 't', 'a')]).e1, 0.5);
+  });
+
+  test('a line with a missing table gets no lane, and no edges means no lanes', () => {
+    const nodes = [table('t', 'target', ['a'], 400)];
+    assert.deepEqual(lanes(nodes, [edge('e1', 'ghost', 'x', 't', 'a'), edge('e2', 't', 'a', 'ghost', 'b')]), {});
+    assert.deepEqual(lanes(nodes, []), {});
+  });
+});
+
+describe('rowOffsets', () => {
+  const offsets = (nodes, edges) => ({ ...lf.rowOffsets(nodes, edges) });
+  const half = lf.SVG_ROW_H / 2;
+  const same = (columns) => (source, target) => columns.map((c) => edge(source + c + target, source, c, target, c));
+
+  test('a table moves half a row when an unrelated line comes in level with one of its rows', () => {
+    // Two more rows than its source, so each output row is level with the
+    // row above it in the source
+    const nodes = [table('s', 'source', ['a', 'b'], 0, 33), table('t', 'target', ['a', 'b', 'c', 'd'], 400, 0)];
+    const edges = [...same(['a', 'b'])('s', 't'), edge('c', 's', 'a', 't', 'c'), edge('d', 's', 'b', 't', 'd')];
+    assert.deepEqual(offsets(nodes, edges), { s: 0, t: half });
+  });
+
+  test('tables joined by straight lines stay level', () => {
+    const nodes = [table('s', 'source', ['a', 'b'], 0, 0), table('t', 'target', ['a', 'b'], 400, 0)];
+    assert.deepEqual(offsets(nodes, same(['a', 'b'])('s', 't')), { s: 0, t: 0 });
+  });
+
+  test('a row no line enters does not count, whatever its column is called', () => {
+    ['n', 'constructor'].forEach((column) => {
+      const nodes = [table('s', 'source', ['a', 'b'], 0, 0), table('t', 'target', ['b', column], 400, 0)];
+      assert.deepEqual(offsets(nodes, same(['b'])('s', 't')), { s: 0, t: 0 });
+    });
+  });
+
+  test('plain nodes, which have no rows, stay where they are', () => {
+    const nodes = ['1', '2', '3'].map((id, i) => ({ id, position: { x: 250 * i, y: 0 }, data: { label: id } }));
+    const edges = [['1', '2'], ['2', '3'], ['1', '3']].map(([source, target]) => ({ id: source + '-' + target, source, target }));
+    assert.deepEqual(offsets(nodes, edges), { 1: 0, 2: 0, 3: 0 });
+  });
+
+  test('a label above a row is kept clear of level lines as well', () => {
+    const nodes = [table('s', 'source', ['a'], 0, 0), table('t', 'target', ['x'], 400, 10)];
+    const line = edge('e1', 's', 'a', 't', 'x');
+    assert.deepEqual(offsets(nodes, [line]), { s: 0, t: 0 });
+    assert.deepEqual(offsets(nodes, [{ ...line, label: 'a + 1' }]), { s: 0, t: half });
+  });
+
+  test('less than half a row where that would be level with another line', () => {
+    // The second source sits half a row off the first, and three eighths of a
+    // row would still leave its lines within a quarter row of another's
+    const nodes = [
+      table('s1', 'source', ['a', 'b'], 0, 0), table('s2', 'source', ['c', 'd', 'e'], 0, 5 * 33 + half),
+      table('t', 'target', ['b', 'a', 'x', 'y', 'z', 'd', 'e', 'c'], 400, 0)
+    ];
+    const edges = [...same(['a', 'b'])('s1', 't'), ...same(['c', 'd', 'e'])('s2', 't')];
+    assert.deepEqual(offsets(nodes, edges), { s1: 0, s2: 0, t: -half / 2 });
+  });
+
+  test('a line that passes behind a table is kept off all of its rows', () => {
+    const nodes = [
+      table('s', 'source', ['a'], 0, 0), table('m', 'transform', ['n'], 400, 0), table('t', 'target', ['a'], 800, 0)
+    ];
+    assert.deepEqual(offsets(nodes, same(['a'])('s', 't')), { s: 0, m: half, t: 0 });
+  });
+
+  test('each table is judged against where the ones before it have moved', () => {
+    const swap = (s, t) => [edge(s + '1', s, 'a', t, 'b'), edge(s + '2', s, 'b', t, 'a')];
+    const nodes = ['t', 'm', 's'].map((id, i) => table(id, 'transform', ['a', 'b'], 800 - 400 * i, 0));
+    assert.deepEqual(offsets(nodes, [...swap('s', 'm'), ...swap('m', 't')]), { s: 0, m: half, t: 0 });
+  });
+
+  test('tables stacked too closely by hand stay where they are, so they cannot overlap', () => {
+    const edges = [...same(['a', 'b'])('s', 't'), edge('c', 's', 'a', 't', 'c'), edge('d', 's', 'b', 't', 'd')];
+    const stacked = (space) => {
+      const top = table('t', 'target', ['a', 'b', 'c', 'd'], 400, 0);
+      return offsets([table('s', 'source', ['a', 'b'], 0, 33), top, table('u', 'target', ['z'], 400, lf.svgNodeHeight(top) + space)], edges);
+    };
+    assert.deepEqual(stacked(lf.SVG_ROW_H - 1), { s: 0, t: 0, u: 0 });
+    assert.deepEqual(stacked(lf.SVG_ROW_H), { s: 0, t: half, u: 0 });
+  });
+
+  test('lines with a missing table and tables in one layer are left out', () => {
+    const nodes = [table('s', 'source', ['a', 'b'], 0, 0), table('t', 'target', ['b', 'a'], 100, 0)];
+    const edges = [edge('e1', 'ghost', 'a', 't', 'a'), edge('e2', 's', 'a', 'ghost', 'a'), edge('e3', 's', 'a', 't', 'a')];
+    assert.deepEqual(offsets(nodes, edges), { s: 0, t: 0 });
+    assert.deepEqual(offsets([], []), {});
+  });
+});
+
+describe('visibleRows', () => {
+  test('a table with a fold shows its fold row first, and the columns that are not folded away', () => {
+    const nodes = [table('s', 'source', ['a', 'b', 'c']), table('t', 'target', ['a'])];
+    const rows = (folded) => lf.visibleRows(nodes, { s: ['a', 'c'] }, folded).map((n) => n.data.columns);
+    assert.deepEqual(rows({ s: ['a', 'c'] }), [[lf.FOLD_HANDLE, 'b'], ['a']]);
+    assert.deepEqual(rows({}), [[lf.FOLD_HANDLE, 'a', 'b', 'c'], ['a']]);
+    assert.deepEqual(nodes[0].data.columns, ['a', 'b', 'c']);
+  });
+});
 
 describe('findFolds', () => {
   // Spread, because deepEqual also compares prototypes and the lookup has none
@@ -494,7 +641,8 @@ describe('tables named like JavaScript built-ins', () => {
   });
 
   test('get a lane, and stay out of a cone that misses them', () => {
-    near(lf.computeLaneFractions(nodes, edges)[key('toString', 'a')], 0.5);
+    near(lf.computeLaneFractions(nodes, edges).e1, 0.5);
+    assert.equal(lf.rowOffsets(nodes, edges).toString, 0);
     const cone = lf.computeCone(lf.buildAdjacency([]), { nodeId: 'toString', handleId: 'a' });
     assert.equal(cone.nodeIds.constructor, undefined);
   });

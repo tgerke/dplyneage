@@ -50,11 +50,9 @@ test_that("folding closes the gap between tables and keeps the layers centered",
   # R allows 44px for a header that renders at 37px, hence the slack
   expect_gt(boxes$ex$top - boxes$dm$bottom, 50)
   expect_lt(boxes$ex$top - boxes$dm$bottom, 80)
-  expect_equal(
-    (boxes$dm$top + boxes$ex$bottom) / 2,
-    (boxes$output$top + boxes$output$bottom) / 2,
-    tolerance = 0.05
-  )
+  # Centered, give or take the half row that keeps lines off each other's rows
+  middles <- c(boxes$dm$top + boxes$ex$bottom, boxes$output$top + boxes$output$bottom) / 2
+  expect_lt(abs(diff(middles)), 20)
 })
 
 test_that("a click opens a fold in place and pushes the tables below it down", {
@@ -86,6 +84,19 @@ test_that("a click opens a fold in place and pushes the tables below it down", {
   wait_for_edges(page)
   expect_edges_on_handles(page)
   expect_identical(page$problems$seen, character())
+})
+
+test_that("lines stay apart whichever folds are open", {
+  page <- local_widget_page(folding_widget(), folded = folds)
+  expect_lines_apart(page)
+
+  opened <- page$folded
+  for (table in names(page$folded)) {
+    click_fold(page, table)
+    wait_for_edges(page)
+    opened[[table]] <- NULL
+    expect_lines_apart(page, opened)
+  }
 })
 
 test_that("a fold opens from the keyboard", {

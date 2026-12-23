@@ -73,6 +73,21 @@ window.__t = {
     var pt = p.getPointAtLength(p.getTotalLength() * t).matrixTransform(p.getScreenCTM());
     return { x: pt.x, y: pt.y };
   },
+  // Each line on the canvas: the levels it leaves and arrives at, and where
+  // the upright part between them stands
+  lines: function() {
+    return this.all('.react-flow__edge').map(function(g) {
+      var p = g.querySelector('.react-flow__edge-path');
+      var a = p.getPointAtLength(0);
+      var b = p.getPointAtLength(p.getTotalLength());
+      var low = 0, high = p.getTotalLength(), middle = high / 2;
+      for (var i = 0; i < 30 && a.y !== b.y; i++) {
+        middle = (low + high) / 2;
+        if ((p.getPointAtLength(middle).y - a.y) / (b.y - a.y) < 0.5) low = middle; else high = middle;
+      }
+      return { id: g.dataset.id, left: a.x, from: a.y, turn: p.getPointAtLength(middle).x, to: b.y, right: b.x };
+    });
+  },
   zoom: function() {
     return new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a;
   },
@@ -399,6 +414,42 @@ expect_edges_on_handles <- function(page, folded = page$folded) {
   }
 }
 
+# Every line drawn, with the columns it joins
+drawn_lines <- function(page, folded = page$folded) {
+  edges <- drawn_edges(page$x, folded)
+  names(edges) <- vapply(edges, function(e) e$id, "")
+  lapply(js(page, "__t.lines()"), function(line) c(line, edges[[line$id]]))
+}
+
+# Two lines read as one when they run level over the same stretch, or stand
+# upright on top of each other. That is only right where they share an end
+expect_lines_apart <- function(page, folded = page$folded) {
+  lines <- drawn_lines(page, folded)
+  end <- function(line, side) paste(line[[side]], line[[paste0(side, "Handle")]])
+  joined <- vapply(lines, function(line) paste(end(line, "source"), end(line, "target")), "")
+  misread <- character()
+  for (a in lines) for (b in lines) {
+    if (end(a, "source") == end(b, "source") || end(a, "target") == end(b, "target")) next
+    level <- abs(a$from - b$to) < 8 && min(a$turn, b$right) - max(a$left, b$turn) > 4
+    if (level && !paste(end(a, "source"), end(b, "target")) %in% joined) {
+      misread <- c(misread, paste(end(a, "source"), "runs into", end(b, "target")))
+    }
+    shared <- min(max(a$from, a$to), max(b$from, b$to)) - max(min(a$from, a$to), min(b$from, b$to))
+    if (a$id < b$id && shared > 4 && abs(a$turn - b$turn) < 2) {
+      misread <- c(misread, paste(a$id, "lies on", b$id))
+    }
+  }
+  testthat::expect_gt(length(lines), 1)
+  testthat::expect_identical(misread, character())
+}
+
+# The target columns of a table, in the order their lines turn, left to right
+turn_order <- function(page, target, folded = page$folded) {
+  lines <- Filter(function(line) line$target == target, drawn_lines(page, folded))
+  turns <- vapply(lines, function(line) line$turn, 1)
+  unique(vapply(lines[order(turns)], function(line) line$targetHandle, ""))
+}
+
 # Fixtures ---------------------------------------------------------------
 
 # A filter, a computed column, and a labelled source column: direct and
@@ -428,6 +479,35 @@ aggregation_widget <- function(...) {
     dplyr::summarise(total = sum(amount, na.rm = TRUE)) |>
     extract_lineage(engine = "r")
   lineage_flow(lineage, ...)
+}
+
+# Two more columns than its source, so by itself the layout puts each row of
+# the output level with the row above it in the source, from the pure-R engine
+growing_widget <- function(...) {
+  testthat::skip_if_not_installed("dplyr")
+  testthat::skip_if_not_installed("dbplyr", "2.5.0")
+
+  lineage <- dbplyr::tbl_lazy(data.frame(id = 1L, qty = 1L, price = 2, cost = 1), name = "orders") |>
+    dplyr::mutate(revenue = qty * price, margin = price - cost) |>
+    extract_lineage(engine = "r")
+  lineage_flow(lineage, ...)
+}
+
+# `report` reads `daily` and also `orders`, two layers to its left, from the
+# pure-R engine
+skipping_widget <- function(...) {
+  testthat::skip_if_not_installed("dplyr")
+  testthat::skip_if_not_installed("dbplyr", "2.5.0")
+
+  orders <- dbplyr::tbl_lazy(data.frame(id = 1L, day = 1L, amount = 2, region = "x"), name = "orders")
+  daily <- orders |>
+    dplyr::group_by(day) |>
+    dplyr::summarise(total = sum(amount, na.rm = TRUE), n_orders = dplyr::n())
+  report <- orders |>
+    dplyr::left_join(dbplyr::tbl_lazy(data.frame(day = 1L, total = 1, n_orders = 1L), name = "daily"), by = "day") |>
+    dplyr::mutate(share = amount / total) |>
+    dplyr::select(id, region, day, n_orders, share)
+  lineage_flow(extract_lineage(list(daily = daily, report = report), engine = "r"), ...)
 }
 
 # Three output columns shaped by a filter column and a column that both
