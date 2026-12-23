@@ -24,3 +24,4 @@ A record is not edited after the fact except to fix errors. If a decision change
 | [0006](0006-bundle-coverage-and-two-bundle-ci.md) | Attribute bundle coverage through a separate source-mapped build | 2026-09-18 |
 | [0007](0007-readme-tracks-the-development-version.md) | The README tracks the development version, with a temporary CRAN note | 2026-09-18 |
 | [0008](0008-fold-unchanged-columns-in-the-drawing.md) | Fold the unchanged columns of long tables, in the drawing only | 2026-12-23 |
+| [0009](0009-shift-tables-to-keep-lines-apart.md) | Shift tables by half a row or less to keep lines apart | 2026-12-23 |

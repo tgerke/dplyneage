@@ -10,7 +10,9 @@
 #' @param columns Character vector of column names listed in the node. Each
 #'   column gets connection handles that edges can attach to.
 #' @param x,y Position of the node on the canvas, in pixels. Nodes remain
-#'   draggable, so these only set the starting layout.
+#'   draggable, so these only set the starting layout. [lineage_flow()] may
+#'   draw a table up to half a row higher or lower, so that no line seems to
+#'   join a column it has nothing to do with.
 #' @param table_type One of `"source"` (blue), `"transform"` (orange), or
 #'   `"target"` (green). The colors follow the conventions used by tools
 #'   like dbt and SQLMesh.

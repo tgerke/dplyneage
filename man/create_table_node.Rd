@@ -14,7 +14,9 @@ id, so it must be unique within a diagram.}
 column gets connection handles that edges can attach to.}
 
 \item{x, y}{Position of the node on the canvas, in pixels. Nodes remain
-draggable, so these only set the starting layout.}
+draggable, so these only set the starting layout. \code{\link[=lineage_flow]{lineage_flow()}} may
+draw a table up to half a row higher or lower, so that no line seems to
+join a column it has nothing to do with.}
 
 \item{table_type}{One of \code{"source"} (blue), \code{"transform"} (orange), or
 \code{"target"} (green). The colors follow the conventions used by tools

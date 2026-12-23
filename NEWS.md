@@ -21,6 +21,16 @@ filed as tiered issues on GitHub.
   changes: `lineage_edges()`, `lineage_json()`, `lineage_diff()`, and the
   other exports return the same data.
 
+* `lineage_flow()` keeps lines from looking joined to columns they have
+  nothing to do with. Rows of neighboring tables often sat level, so one
+  line could leave a table right where another entered the next, and the
+  two read as one. A table now shifts by half a row or less when that
+  would happen, or when a line would run through a label. Lines that run
+  upward side by side no longer cross each other, and a line that skips a
+  table turns just before its target, where it used to turn behind the
+  table it passes. A position set in `create_table_node()` can shift by
+  the same amount.
+
 * Queries without a schema trace again on current sqlglot. sqlglot 30.19
   renamed an attribute dplyneage reads, 30.22 stopped attributing bare
   column names when a table's columns are unknown, and 30.25 began
