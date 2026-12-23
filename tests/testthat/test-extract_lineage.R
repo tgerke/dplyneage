@@ -397,3 +397,159 @@ test_that("a column filtered and window-sorted keeps one edge with both kinds", 
     edge[[1]]$data$transformations[[1]]
   )
 })
+
+# Bare column names without a schema -----------------------------------
+#
+# sqlglot stopped attributing these in 30.22, and since 30.25 it rejects
+# the whole query when one is spelled like an output alias. The Python
+# module resolves them first; see _bind_names()
+
+test_that("an alias spelled like its own source column still traces", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT id, COALESCE(amount, 0) AS amount FROM orders WHERE amount > 0
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "orders.amount -> amount [transformation]",
+    "orders.amount -> id [filter]",
+    "orders.id -> id [identity]"
+  ))
+})
+
+test_that("a bare name can mean an earlier alias", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT a + 1 AS b, b * 2 AS c FROM t WHERE c > 10
+  ", include_indirect = TRUE)
+
+  expect_edges(lineage, c("t.a -> b", "t.a -> c"))
+  expect_identical(node_columns(lineage, "t"), "a")
+})
+
+test_that("a column the query has already read beats an alias", {
+  skip_if_no_sqlglot()
+
+  expect_edges(
+    extract_lineage("SELECT a + b AS a, a * 2 AS c FROM t"),
+    c("t.a -> a", "t.b -> a", "t.a -> c")
+  )
+  # n is a column here: COUNT(*) could not be summed again
+  expect_edges(
+    extract_lineage("SELECT g, COUNT(*) AS n, SUM(n) AS total FROM t GROUP BY g"),
+    c("t.g -> g", "t.n -> total")
+  )
+})
+
+test_that("grouping by a constant's alias keeps the query's lineage", {
+  skip_if_no_sqlglot()
+
+  # Not GROUP BY 2020, which would mean the 2020th column
+  expect_edges(
+    extract_lineage("
+      SELECT g, 2020 AS year, SUM(x) AS total FROM t GROUP BY g, year
+    "),
+    c("t.g -> g", "t.x -> total")
+  )
+})
+
+test_that("table functions keep their own columns apart from a table's", {
+  skip_if_no_sqlglot()
+
+  expect_edges(
+    extract_lineage(
+      "SELECT id, tag FROM posts, UNNEST(tags) AS tag",
+      dialect = "postgres"
+    ),
+    c("posts.id -> id", "posts.tags -> tag")
+  )
+  lineage <- extract_lineage("
+    SELECT id, n FROM t CROSS JOIN generate_series(1, 9) AS g(n) WHERE x > n
+  ", include_indirect = TRUE)
+  expect_identical(node_columns(lineage, "t"), c("id", "x"))
+})
+
+test_that("a name two unknown tables could own leaves the rest traced", {
+  skip_if_no_sqlglot()
+
+  sql <- "
+    SELECT c.id AS id, UPPER(name) AS name, o.total AS total
+    FROM customers AS c JOIN orders AS o ON c.id = o.customer_id
+    WHERE name <> ''
+  "
+  expect_warning(lineage <- extract_lineage(sql), NA)
+  expect_edges(lineage, c("customers.id -> id", "orders.total -> total"))
+
+  # One known table is enough to settle it
+  expect_edges(
+    extract_lineage(sql, schema = list(orders = c("customer_id", "total"))),
+    c("customers.id -> id", "customers.name -> name", "orders.total -> total")
+  )
+})
+
+test_that("a GROUP BY name follows the qualified column it was read from", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT c.name AS name, SUM(o.amount) AS total
+    FROM customers AS c JOIN orders AS o ON c.id = o.customer_id
+    GROUP BY name
+  ", include_indirect = TRUE)
+
+  edges <- lineage_edges(lineage)
+  grouped <- edges[edges$transformation == "group_by", ]
+  expect_identical(unique(grouped$source_table), "customers")
+  expect_identical(unique(grouped$source_column), "name")
+})
+
+test_that("bare names resolve inside correlated subqueries and laterals", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT id FROM orders AS o
+    WHERE EXISTS (SELECT 1 FROM returns WHERE order_id = o.id AND open)
+  ", include_indirect = TRUE)
+  expect_identical(node_columns(lineage, "returns"), c("open", "order_id"))
+  expect_identical(node_columns(lineage, "orders"), "id")
+
+  expect_edges(
+    extract_lineage("
+      SELECT id, doubled FROM orders, LATERAL (SELECT amount * 2 AS doubled)
+    "),
+    c("orders.id -> id", "orders.amount -> doubled")
+  )
+})
+
+test_that("set operations resolve filters in every branch", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT k FROM (
+      SELECT id AS k, z FROM a UNION ALL SELECT id AS k, z FROM b
+    ) AS u WHERE z > 2
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "a.id -> k [identity]",
+    "a.z -> k [filter]",
+    "b.id -> k [identity]",
+    "b.z -> k [filter]"
+  ))
+})
+
+test_that("join keys are found inside a parenthesized FROM", {
+  skip_if_no_sqlglot()
+
+  # The form duckdb 2.0 renders every join in
+  lineage <- extract_lineage("
+    SELECT l.x FROM (t1 AS l JOIN t2 AS r ON (l.k = r.k))
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "t1.k -> x [join]",
+    "t1.x -> x [identity]",
+    "t2.k -> x [join]"
+  ))
+})

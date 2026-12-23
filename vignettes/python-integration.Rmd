@@ -50,7 +50,7 @@ has_sqlglot()
 If you manage your own Python environment (a project virtualenv, conda env, or a system Python), reticulate will respect it as usual. Just make sure `sqlglot` is installed there:
 
 ```bash
-pip install 'sqlglot>=23.0.0'
+pip install 'sqlglot>=26.0.0'
 ```
 
 ```{r}

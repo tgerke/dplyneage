@@ -6,10 +6,14 @@ resolution, alias expansion, CTE trace-through, set operations, and
 """
 
 from sqlglot import exp, parse_one
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 from sqlglot.lineage import lineage
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.qualify_tables import qualify_tables
 from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.schema import MappingSchema
 
 
 def _table_name(table):
@@ -58,6 +62,221 @@ def _normalize_schema(schema):
 
 def _cte_names(expression):
     return {cte.alias_or_name for cte in expression.find_all(exp.CTE)}
+
+
+def _branch_scopes(scope):
+    """Scopes of a set operation's branches (`union_scopes` until 30.19)."""
+    if hasattr(scope, "set_operation_scopes"):
+        return scope.set_operation_scopes
+    return scope.union_scopes
+
+
+def _known_columns(source, schema):
+    """Column names a FROM/JOIN source offers, or None if any are unknown."""
+    if isinstance(source, exp.Table):
+        try:
+            names = schema.column_names(source)
+        except SqlglotError:
+            names = []
+        # generate_series(1, 9) AS g(n) declares its own
+        return set(names or source.alias_column_names) or None
+    if source.outer_columns:
+        return set(source.outer_columns)
+    branches = _branch_scopes(source)
+    if branches:
+        return _known_columns(branches[0], schema)
+    query = source.expression
+    if isinstance(query, exp.Lateral) and isinstance(query.this, exp.Subquery):
+        query = query.this
+    # An UNNEST() without declared columns names its one column by its alias
+    names = set(query.named_selects) or {query.alias}
+    if "*" in names:
+        inner = [
+            _known_columns(read, schema)
+            for _, read in source.selected_sources.values()
+        ]
+        if not inner or None in inner:
+            return None
+        names = names.union(*inner)
+    return names
+
+
+def _source_levels(scope, schema):
+    """What a bare name in `scope` can refer to: a list of (alias, known
+    columns) pairs for its own sources, followed by one such list for each
+    enclosing query when the scope is a correlated subquery."""
+    levels = []
+    while scope:
+        level = []
+        for name, (node, source) in scope.selected_sources.items():
+            while node.alias != name and node.parent:
+                node = node.parent
+            alias = node.args.get("alias")
+            level.append((alias and alias.this, _known_columns(source, schema)))
+        levels.append(level)
+        scope = scope.parent if getattr(scope, "can_be_correlated", False) else None
+    return levels
+
+
+def _column_owner(name, levels):
+    """(alias, certain) of the one source a bare column name can come from.
+    Certain when that source is known to have the column, a guess when it is
+    the only one whose columns are unknown; (None, False) otherwise."""
+    for level in levels:
+        having = [alias for alias, columns in level if columns and name in columns]
+        unknown = [alias for alias, columns in level if columns is None]
+        if having or unknown:
+            owners = having or unknown
+            return (owners[0], bool(having)) if len(owners) == 1 else (None, False)
+    return None, False
+
+
+def _own_columns(node, select):
+    """Columns under `node` that belong to `select`, not to a subquery."""
+    return [
+        col for col in node.find_all(exp.Column)
+        if col.find_ancestor(exp.Select) is select
+    ]
+
+
+def _bind_scope(scope, schema, dialect):
+    """Attribute the bare column names of one scope; see _bind_names()."""
+    select = scope.expression
+    levels = _source_levels(scope, schema)
+    if all(columns is not None for level in levels for _, columns in level):
+        return
+
+    visible = set()
+    outer = scope
+    while outer:
+        visible.update(outer.sources)
+        outer = outer.parent
+    # sqlglot merges the two sides of a USING key itself
+    join_keys = {
+        key.name
+        for join in select.find_all(exp.Join)
+        if join.kind not in ("SEMI", "ANTI")
+        for key in join.args.get("using") or []
+    }
+    pseudocolumns = set(getattr(dialect, "PSEUDOCOLUMNS", ()))
+    if not select.args.get("connect"):
+        pseudocolumns.discard("LEVEL")
+    alias_clauses = set()
+    if not getattr(dialect, "DISABLES_ALIAS_REF_EXPANSION", False):
+        alias_clauses |= {"group", "having", "qualify"}
+        if not getattr(dialect, "EXPAND_ONLY_GROUP_ALIAS_REF", False):
+            alias_clauses |= {"expressions", "where"}
+    aliases = {}
+    read = {}
+
+    def bind(col, clause):
+        root, *fields = col.parts
+        name = root.name
+        if fields and (col.table in visible or name in visible):
+            if col.table in scope.selected_sources:
+                table = col.args["table"]
+                first = read.setdefault(col.name, table)
+                if first is not None and first.name != table.name:
+                    read[col.name] = None
+            return
+        if (
+            name.upper() in pseudocolumns
+            or col.find_ancestor(exp.Table, exp.Pivot, exp.Select) is not select
+        ):
+            return
+        if name in join_keys:
+            # sqlglot only merges them outside HAVING and QUALIFY
+            if clause in ("having", "qualify") and name in aliases:
+                col.replace(root.copy())
+            return
+
+        table, certain = read.get(name), True
+        if table is None:
+            table, certain = _column_owner(name, levels)
+        target = None
+        if clause in alias_clauses and not certain and not fields:
+            target = aliases.get(name)
+        # An aggregate can't be grouped by or aggregated again, so there the
+        # name has to be a column
+        if target is not None and target.find(exp.AggFunc):
+            around = col.find_ancestor(exp.AggFunc, exp.Window, exp.Select)
+            if clause == "group" or isinstance(around, exp.AggFunc):
+                target = None
+
+        if target is not None and not target.find(exp.Column):
+            # Nothing to trace, and GROUP BY 2020 would mean the 2020th column
+            bound = root.copy()
+        elif target is not None:
+            # A name that is still ambiguous would clash with its alias again
+            bound = target.transform(
+                lambda node: node.this
+                if isinstance(node, exp.Column)
+                and not node.table
+                and node.name in aliases
+                else node
+            )
+            if isinstance(bound, (exp.Binary, exp.Predicate)):
+                bound = exp.paren(bound, copy=False)
+            if col.parent is select:
+                bound = exp.alias_(bound, root.copy())
+        elif table is not None:
+            read[name] = table
+            bound = exp.column(root.copy(), table=table.copy())
+            if fields:
+                bound = exp.Dot.build([bound, *(field.copy() for field in fields)])
+        elif not fields and (name in aliases or len(levels) > 1):
+            bound = root.copy()
+        else:
+            return
+        col.replace(bound)
+
+    for item in list(select.selects):
+        for col in _own_columns(item, select):
+            bind(col, "expressions")
+        if isinstance(item, exp.Alias):
+            aliases[item.alias] = item.this
+
+    outputs = set(select.named_selects)
+    for col in _own_columns(select, select):
+        node = col
+        while node.parent is not select:
+            node = node.parent
+        clause = node.arg_key
+        if clause == "expressions":
+            continue
+        # ORDER BY and DISTINCT ON look at the output names first
+        if (
+            clause in ("order", "distinct")
+            and not col.table
+            and col.name in outputs
+            and col.find_ancestor(exp.AggFunc, exp.Window, exp.Select) is select
+        ):
+            continue
+        bind(col, clause)
+
+
+def _bind_names(parsed, schema, dialect):
+    """Copy of `parsed` with the bare column names attributed in every scope
+    that reads a table whose columns are unknown.
+
+    Extraction without a schema depends on a guess that sqlglot used to make
+    and has since dropped: from 30.22 it leaves such names unattributed, and
+    from 30.25 it rejects the whole query when one of them is also spelled
+    like an output alias. The guess is made here instead, in the order most
+    databases resolve names. A column the query already reads from a source,
+    or that a source is known to have, wins; then an earlier output alias;
+    then the only source whose columns are unknown. A name that several
+    sources could own stays bare, or becomes a plain identifier where a bare
+    column would make sqlglot reject the query.
+    """
+    tree = normalize_identifiers(parsed.copy(), dialect=dialect)
+    tree = qualify_tables(tree, dialect=dialect)
+    schema = MappingSchema(schema or {}, dialect=dialect)
+    dialect = Dialect.get_or_raise(dialect)
+    for scope in traverse_scope(tree):
+        if isinstance(scope.expression, exp.Select):
+            _bind_scope(scope, schema, dialect)
+    return tree
 
 
 def list_columns(sql, dialect="duckdb"):
@@ -220,9 +439,10 @@ def _scope_output_sources(scope, name, seen):
     if key in seen:
         return []
     seen.add(key)
-    if scope.union_scopes:
+    branches = _branch_scopes(scope)
+    if branches:
         pairs = []
-        for branch in scope.union_scopes:
+        for branch in branches:
             pairs.extend(_scope_output_sources(branch, name, seen))
         return pairs
     for item in scope.expression.selects:
@@ -251,9 +471,10 @@ def _scope_containers(scope):
         node = expr.args.get(key)
         if node is not None:
             containers.append((node, kind))
-    for join in expr.args.get("joins") or []:
+    # find_all() because duckdb 2.0 parenthesizes joins: FROM (a JOIN b ON ..)
+    for join in expr.find_all(exp.Join):
         on = join.args.get("on")
-        if on is not None:
+        if on is not None and join.find_ancestor(exp.Select) is expr:
             containers.append((on, "join"))
     for window in expr.find_all(exp.Window):
         order = window.args.get("order")
@@ -317,9 +538,11 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
 
     # Qualify (with schema when available) so stars expand and unqualified
     # columns resolve to their tables. Fall back to the raw parse on failure.
+    tree = parsed
     try:
+        tree = _bind_names(parsed, schema, dialect)
         qualified = qualify(
-            parsed.copy(),
+            tree.copy(),
             schema=schema,
             dialect=dialect,
             validate_qualify_columns=False,
@@ -352,7 +575,7 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
             "sources": [],
         }
         try:
-            node = lineage(name, sql, schema=schema, dialect=dialect)
+            node = lineage(name, tree.copy(), schema=schema, dialect=dialect)
         except SqlglotError as err:
             warnings.append(f"Could not trace column '{name}': {err}")
         else:

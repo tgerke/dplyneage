@@ -5,6 +5,27 @@ the package against current column-level lineage tooling (SQLMesh,
 dbt, sqlglot, OpenLineage). The remaining roadmap from the audit is
 filed as tiered issues on GitHub.
 
+* Queries without a schema trace again on current sqlglot. sqlglot 30.19
+  renamed an attribute dplyneage reads, 30.22 stopped attributing bare
+  column names when a table's columns are unknown, and 30.25 began
+  rejecting a query when one of those names is also an output alias, as
+  in `SELECT COALESCE(amount, 0) AS amount FROM orders`. Raw SQL and
+  duckplyr frames lost some or all of their edges, and set operations
+  could error. dplyneage now settles what a bare name refers to before
+  sqlglot sees the query: a column the query already reads, then an
+  earlier alias, then the only table whose columns are unknown. A name
+  that several tables could own is left untraced, and the rest of the
+  query still traces. Two kinds of answer change as a result. A column
+  now beats an alias of the same name, so `SELECT a + b AS a, a * 2 AS c`
+  traces `c` to `a` alone, and a schema that covers only some of the
+  tables settles names it used to leave open. The minimum sqlglot is now
+  26.0.0, because most queries failed on the 23.0.0 declared before.
+
+* duckplyr lineage reads the SQL that duckdb 2.0 renders. Keys inside its
+  parenthesized joins are found, its `CAST(1.0 AS DOUBLE)` literals stay
+  out of edge labels, and `compute()` tables keep their short names and
+  their column types.
+
 * The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it,
   with identity hops transparent, the rule the R walkers already
