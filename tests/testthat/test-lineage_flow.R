@@ -40,19 +40,41 @@ test_that("widget options ride the payload", {
   w <- lineage_flow(list(), list())
   expect_identical(
     w$x$options,
-    list(minimap = FALSE, legend = TRUE, theme = "light", exportButton = TRUE)
+    list(minimap = FALSE, legend = TRUE, theme = "light", exportButton = TRUE, foldOver = 15)
   )
 
   w <- lineage_flow(
     list(), list(),
-    minimap = TRUE, legend = FALSE, theme = "dark", export_button = FALSE
+    minimap = TRUE, legend = FALSE, theme = "dark", export_button = FALSE, fold_over = 40
   )
   expect_identical(
     w$x$options,
-    list(minimap = TRUE, legend = FALSE, theme = "dark", exportButton = FALSE)
+    list(minimap = TRUE, legend = FALSE, theme = "dark", exportButton = FALSE, foldOver = 40)
   )
 
   expect_error(lineage_flow(list(), list(), theme = "sepia"), "arg")
+})
+
+test_that("fold_over takes one number", {
+  expect_error(lineage_flow(list(), list(), fold_over = "15"), "fold_over")
+  expect_error(lineage_flow(list(), list(), fold_over = c(5, 10)), "fold_over")
+  expect_error(lineage_flow(list(), list(), fold_over = NA_real_), "fold_over")
+  expect_error(lineage_flow(list(), list(), fold_over = NULL), "fold_over")
+})
+
+test_that("folding and merging leave the payload's nodes and edges alone", {
+  skip_if_not_installed("dplyr")
+  skip_if_not_installed("dbplyr", "2.5.0")
+
+  columns <- paste0("col", 1:20)
+  df <- as.data.frame(stats::setNames(as.list(1:20), columns))
+  lineage <- dbplyr::tbl_lazy(df, name = "wide") |>
+    dplyr::filter(col1 > 0) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+
+  w <- lineage_flow(lineage)
+  expect_identical(w$x$nodes, lineage$nodes)
+  expect_identical(w$x$edges, lineage$edges)
 })
 
 test_that("lineage_example builds a widget without Python", {

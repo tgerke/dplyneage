@@ -49,6 +49,16 @@ window.__t = {
     return this.all('.react-flow__node').find(function(n) { return n.dataset.id === nodeId; });
   },
   card: function(nodeId) { return this.node(nodeId).firstElementChild; },
+  // The text of each row under a table's header, top to bottom
+  rows: function(nodeId) {
+    return Array.prototype.map.call(this.card(nodeId).lastElementChild.children, function(r) { return r.innerText; });
+  },
+  foldRow: function(nodeId) { return this.node(nodeId).querySelector('[aria-expanded]'); },
+  // Position on the canvas, before the viewport's own pan and zoom
+  position: function(nodeId) {
+    var m = new DOMMatrixReadOnly(getComputedStyle(this.node(nodeId)).transform);
+    return { x: m.e, y: m.f };
+  },
   edge: function(edgeId) {
     return this.all('.react-flow__edge').find(function(g) { return g.dataset.id === edgeId; });
   },
@@ -89,8 +99,10 @@ window.__t = {
 #   before_load  JavaScript to run before any page script
 #   setup        function(b) for DevTools calls that must precede navigation
 #   ready        FALSE skips the wait for a mounted graph
+#   folded       the columns that should open folded, as a named list by table
 local_widget_page <- function(widget, wrap = identity, before_load = NULL,
-                              setup = NULL, ready = TRUE, env = parent.frame()) {
+                              setup = NULL, ready = TRUE, folded = list(),
+                              env = parent.frame()) {
   skip_if_no_browser()
 
   dir <- withr::local_tempdir(.local_envir = env)
@@ -127,7 +139,7 @@ local_widget_page <- function(widget, wrap = identity, before_load = NULL,
       problems$seen <- c(problems$seen, paste(args, collapse = " "))
     }
   })
-  page <- list(b = b, dir = dir, x = widget$x, problems = problems)
+  page <- list(b = b, dir = dir, x = widget$x, folded = folded, problems = problems)
 
   cov_dir <- env_dir("DPLYNEAGE_BROWSER_COVERAGE")
   if (!is.null(cov_dir)) {
@@ -232,24 +244,30 @@ wait_stable <- function(page, expr, timeout = 15) {
 }
 
 table_handle <- "\ttable"
+fold_handle <- "\tunchanged"
 
-# The edges a payload should be drawn with: direct edges as they are, and each
-# indirect source once per target table, into its header
-drawn_edges <- function(x) {
-  indirect <- vapply(x$edges, function(e) {
-    isTRUE(e$data$transformation %in% c("filter", "join", "group_by", "sort"))
-  }, logical(1))
-  edges <- x$edges
-  edges[indirect] <- lapply(edges[indirect], function(e) {
-    e$targetHandle <- table_handle
+# The edges a payload should be drawn with. An indirect source is drawn once
+# per target table, into its header, and edges between two fold rows share a
+# line. `folded` names the columns folded away in each table.
+drawn_edges <- function(x, folded = list()) {
+  edges <- lapply(x$edges, function(e) {
+    if (isTRUE(e$data$transformation %in% c("filter", "join", "group_by", "sort"))) {
+      e$targetHandle <- table_handle
+    } else if (e$targetHandle %in% folded[[e$target]]) {
+      e$targetHandle <- fold_handle
+    }
+    if (e$sourceHandle %in% folded[[e$source]]) {
+      e$sourceHandle <- fold_handle
+    }
     e
   })
-  merged <- duplicated(lapply(edges, function(e) e[c("source", "sourceHandle", "target", "targetHandle")]))
-  edges[!(indirect & merged)]
+  ends <- lapply(edges, function(e) e[c("source", "sourceHandle", "target", "targetHandle")])
+  edges[!duplicated(ends)]
 }
 
 # Mounted, measured, and done with its initial fitView
-wait_for_flow <- function(page, n_nodes = length(page$x$nodes), n_edges = length(drawn_edges(page$x))) {
+wait_for_flow <- function(page, n_nodes = length(page$x$nodes),
+                          n_edges = length(drawn_edges(page$x, page$folded))) {
   wait_for(page, sprintf(
     "__t.all('.react-flow__node').length === %d &&
      __t.all('.react-flow__edge-path').length === %d &&
@@ -301,13 +319,26 @@ mouse_drag <- function(page, from, to, steps = 6) {
   invisible(page)
 }
 
-press_escape <- function(page) {
+press_key <- function(page, key) {
+  known <- list(
+    Escape = list(code = "Escape", windowsVirtualKeyCode = 27),
+    Enter = list(code = "Enter", windowsVirtualKeyCode = 13),
+    " " = list(code = "Space", windowsVirtualKeyCode = 32)
+  )
   for (type in c("keyDown", "keyUp")) {
-    page$b$Input$dispatchKeyEvent(
-      type = type, key = "Escape", code = "Escape", windowsVirtualKeyCode = 27
-    )
+    do.call(page$b$Input$dispatchKeyEvent, c(list(type = type, key = key), known[[key]]))
   }
   invisible(page)
+}
+
+press_escape <- function(page) press_key(page, "Escape")
+
+# An empty spot, for taking the pointer off the graph
+pane_corner <- function(page) {
+  js(page, "(function() {
+    var r = document.querySelector('.react-flow__pane').getBoundingClientRect();
+    return { x: r.left + 15, y: r.top + 15 };
+  })()")
 }
 
 click_column <- function(page, node, column) {
@@ -326,9 +357,44 @@ edge_id <- function(x, source, source_handle, target_handle = NULL) {
   vapply(hits, function(e) e$id, "")
 }
 
+amber <- "rgb(245, 158, 11)"
+selected_row <- "rgb(254, 243, 199)"
+
 # The dashes an edge is drawn with, or "none" for a solid line
 edge_dashes <- function(page, edge_id) {
   js(page, sprintf("getComputedStyle(__t.path(%s)).strokeDasharray", q(edge_id)))
+}
+
+# Screen-space distance, in px, between each end of every edge and the handle
+# it should touch. Edges leave the right edge of the source handle and arrive
+# at the left edge of the target handle, both at mid height.
+edge_offsets <- function(page, folded) {
+  edges <- lapply(drawn_edges(page$x, folded), function(e) {
+    e[c("id", "source", "sourceHandle", "target", "targetHandle")]
+  })
+  js(page, sprintf("(function(edges) { return edges.map(function(e) {
+    var s = __t.handle(e.source, e.sourceHandle, 'source').getBoundingClientRect();
+    var t = __t.handle(e.target, e.targetHandle, 'target').getBoundingClientRect();
+    var a = __t.pointOn(e.id, 0);
+    var b = __t.pointOn(e.id, 1);
+    return {
+      id: e.id,
+      source: Math.hypot(a.x - s.right, a.y - (s.top + s.height / 2)),
+      target: Math.hypot(b.x - t.left, b.y - (t.top + t.height / 2))
+    };
+  }); })(%s)", q(edges)))
+}
+
+# Measured offsets are 0.000px with a correct bundle. Without the
+# @xyflow/system patch they run from 50px to over 300px under an ancestor
+# scale, so 1px separates the two cleanly.
+expect_edges_on_handles <- function(page, folded = page$folded) {
+  offsets <- edge_offsets(page, folded)
+  testthat::expect_length(offsets, length(drawn_edges(page$x, folded)))
+  for (offset in offsets) {
+    testthat::expect_lt(offset$source, 1, label = paste("source end of", offset$id, "(px off its handle)"))
+    testthat::expect_lt(offset$target, 1, label = paste("target end of", offset$id, "(px off its handle)"))
+  }
 }
 
 # Fixtures ---------------------------------------------------------------
@@ -379,3 +445,29 @@ indirect_widget <- function(...) {
     extract_lineage(engine = "r", include_indirect = TRUE)
   lineage_flow(lineage, ...)
 }
+
+# A long table over a short one, joined: passthroughs, a rename, a computed
+# column, an aggregation, and an n() column with no source, from the pure-R
+# engine. `folds` is what should open folded.
+folding_widget <- function(..., fold_over = 5) {
+  testthat::skip_if_not_installed("dplyr")
+  testthat::skip_if_not_installed("dbplyr", "2.5.0")
+
+  lazy <- function(name, columns) {
+    df <- as.data.frame(stats::setNames(as.list(seq_along(columns)), columns))
+    dbplyr::tbl_lazy(df, name = name)
+  }
+  doses <- lazy("ex", c("id", "dose")) |>
+    dplyr::group_by(id) |>
+    dplyr::summarise(dose = sum(dose, na.rm = TRUE), n_doses = dplyr::n())
+  lineage <- lazy("dm", c("id", "sex", "race", "site", "arm", "age")) |>
+    dplyr::left_join(doses, by = "id") |>
+    dplyr::mutate(older = age + 1L) |>
+    dplyr::select(id, sex, race, site, trt = arm, older, dose, n_doses) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+  lineage_flow(lineage, ..., fold_over = fold_over)
+}
+folds <- list(
+  dm = c("sex", "race", "site"),
+  output = c("id", "sex", "race", "site")
+)

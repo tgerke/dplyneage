@@ -101,19 +101,170 @@ describe('computeLaneFractions', () => {
     near(fractions[key('ghost', 'b')], 0.5);
   });
 
-  test('the header sits above every row, so it takes the lane nearest the target', () => {
+  test('the header and the fold row sit above the columns, so their lanes are nearer the target', () => {
     const nodes = [{ id: 't', data: { columns: ['a', 'b'] } }];
     const fractions = lf.computeLaneFractions(nodes, [
       edge('e1', 's', 'x', 't', 'b'),
       edge('e2', 's', 'y', 't', lf.TABLE_HANDLE),
-      edge('e3', 's', 'z', 't', 'a')
+      edge('e3', 's', 'z', 't', 'a'),
+      edge('e4', 's', 'w', 't', lf.FOLD_HANDLE)
     ]);
-    assert.ok(fractions[key('t', lf.TABLE_HANDLE)] > fractions[key('t', 'a')]);
+    assert.ok(fractions[key('t', lf.TABLE_HANDLE)] > fractions[key('t', lf.FOLD_HANDLE)]);
+    assert.ok(fractions[key('t', lf.FOLD_HANDLE)] > fractions[key('t', 'a')]);
     assert.ok(fractions[key('t', 'a')] > fractions[key('t', 'b')]);
   });
 
   test('no edges means no lanes', () => {
     assert.deepEqual(lf.computeLaneFractions([{ id: 't', data: { columns: ['a'] } }], []), {});
+  });
+});
+
+// An edge classified the way extract_lineage() classifies it
+function lineageEdge(source, sourceHandle, target, targetHandle, transformation, expression) {
+  const id = [source, sourceHandle, target, targetHandle].join('.');
+  return edge(id, source, sourceHandle, target, targetHandle, { data: { transformation, expression } });
+}
+
+function table(id, tableType, columns, x, y) {
+  return { id, position: { x: x || 0, y: y || 0 }, data: { label: id, tableType, columns } };
+}
+
+describe('findFolds', () => {
+  const identity = (source, from, target, to) => lineageEdge(source, from, target, to, 'identity', from);
+
+  test('folds the columns passed along under the same name, in table order', () => {
+    const nodes = [table('s', 'source', ['a', 'b', 'c']), table('t', 'target', ['c', 'b', 'a'])];
+    const edges = ['a', 'b', 'c'].map((col) => identity('s', col, 't', col));
+    assert.deepEqual(lf.findFolds(nodes, edges, 2), { s: ['a', 'b', 'c'], t: ['c', 'b', 'a'] });
+  });
+
+  test('only tables with more columns than the limit fold', () => {
+    const nodes = [table('s', 'source', ['a', 'b', 'c']), table('t', 'target', ['a', 'b'])];
+    const edges = ['a', 'b'].map((col) => identity('s', col, 't', col));
+    assert.deepEqual(lf.findFolds(nodes, edges, 2), { s: ['a', 'b'] });
+    assert.deepEqual(lf.findFolds(nodes, edges, 3), {});
+  });
+
+  test('without a number for a limit nothing folds', () => {
+    const nodes = [table('s', 'source', ['a', 'b']), table('t', 'target', ['a', 'b'])];
+    const edges = ['a', 'b'].map((col) => identity('s', col, 't', col));
+    assert.deepEqual(Object.keys(lf.findFolds(nodes, edges, 0)), ['s', 't']);
+    // R's Inf arrives as null, and a payload from before folding has no limit
+    assert.deepEqual(lf.findFolds(nodes, edges, null), {});
+    assert.deepEqual(lf.findFolds(nodes, edges, undefined), {});
+  });
+
+  test('a rename is classed identity but stays visible at both ends', () => {
+    const nodes = [table('s', 'source', ['a', 'b', 'arm']), table('t', 'target', ['a', 'b', 'trt'])];
+    const edges = [identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'b'), identity('s', 'arm', 't', 'trt')];
+    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b'] });
+  });
+
+  test('a column that is passed along and also computes another stays visible', () => {
+    const nodes = [table('s', 'source', ['a', 'b', 'age']), table('t', 'target', ['a', 'b', 'age', 'older'])];
+    const edges = [
+      identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'b'), identity('s', 'age', 't', 'age'),
+      lineageEdge('s', 'age', 't', 'older', 'transformation', 'age + 1')
+    ];
+    // t.age itself arrives unchanged, so it folds there
+    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'age'] });
+  });
+
+  test('a column that filters, joins, groups, or sorts a table stays visible', () => {
+    ['filter', 'join', 'group_by', 'sort'].forEach((kind) => {
+      const nodes = [table('s', 'source', ['a', 'b', 'k']), table('t', 'target', ['a', 'b', 'k'])];
+      const edges = [
+        identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'b'), identity('s', 'k', 't', 'k'),
+        lineageEdge('s', 'k', 't', 'a', kind), lineageEdge('s', 'k', 't', 'b', kind)
+      ];
+      assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], t: ['a', 'b', 'k'] }, kind);
+    });
+  });
+
+  test('a column with no source, such as n(), stays visible where it is made', () => {
+    const nodes = [
+      table('s', 'source', ['a', 'b']),
+      table('m', 'transform', ['a', 'b', 'n']),
+      table('t', 'target', ['a', 'b', 'n'])
+    ];
+    const edges = [
+      identity('s', 'a', 'm', 'a'), identity('s', 'b', 'm', 'b'),
+      identity('m', 'a', 't', 'a'), identity('m', 'b', 't', 'b'), identity('m', 'n', 't', 'n')
+    ];
+    // m makes n and passes it on; t receives it unchanged
+    assert.deepEqual(lf.findFolds(nodes, edges, 0), { s: ['a', 'b'], m: ['a', 'b'], t: ['a', 'b', 'n'] });
+  });
+
+  test('one unchanged column is not worth a row', () => {
+    const nodes = [table('s', 'source', ['a', 'b']), table('t', 'target', ['a', 'c'])];
+    const edges = [identity('s', 'a', 't', 'a'), identity('s', 'b', 't', 'c')];
+    assert.deepEqual(lf.findFolds(nodes, edges, 0), {});
+  });
+
+  test('unclassified edges, as in a diagram built by hand, never fold', () => {
+    const nodes = [table('s', 'source', ['a', 'b']), table('t', 'target', ['a', 'b'])];
+    const edges = [edge('e1', 's', 'a', 't', 'a'), edge('e2', 's', 'b', 't', 'b')];
+    assert.deepEqual(lf.findFolds(nodes, edges, 0), {});
+  });
+
+  test('a scalar columns value and a node without data are handled', () => {
+    assert.deepEqual(lf.findFolds([{ id: 'n' }, { id: 'm', data: { columns: 'a' } }], [], 0), {});
+  });
+});
+
+describe('compactLayout', () => {
+  const full = lf.SVG_HEADER_H + 10 * lf.SVG_ROW_H;
+  const ten = Array.from({ length: 10 }, (_, i) => 'c' + i);
+  const at = (nodes) => Object.fromEntries(nodes.map((n) => [n.id, n.position.y]));
+
+  test('is the identity when nothing folds', () => {
+    const nodes = [table('s', 'source', ten)];
+    assert.equal(lf.compactLayout(nodes, {}), nodes);
+  });
+
+  // R stacks a layer with 60px gaps and centers it on the tallest one
+  test('closes the gaps in a layer and keeps the layers centered on each other', () => {
+    const small = lf.SVG_HEADER_H + 2 * lf.SVG_ROW_H;
+    const tall = full + 60 + small;
+    const nodes = [
+      table('long', 'source', ten, 0, 0),
+      table('below', 'source', ['a', 'b'], 0, full + 60),
+      table('out', 'target', ['a', 'b'], 400, (tall - small) / 2)
+    ];
+    const before = structuredClone(nodes);
+    const moved = at(lf.compactLayout(nodes, { long: ten.slice(0, 8) }));
+
+    // Eight columns become one row
+    const folded = full - 7 * lf.SVG_ROW_H;
+    near(moved.below - moved.long, folded + 60);
+    const layerMiddle = (moved.long + moved.below + small) / 2;
+    near(layerMiddle, moved.out + small / 2);
+    assert.deepEqual(nodes, before);
+  });
+
+  test('leaves the other layers where they are', () => {
+    const nodes = [table('long', 'source', ten, 0, 0), table('out', 'target', ['a'], 400, 150)];
+    const moved = lf.compactLayout(nodes, { long: ten.slice(0, 8) });
+    assert.deepEqual(moved[1].position, { x: 400, y: 150 });
+    assert.equal(moved[0].position.x, 0);
+  });
+});
+
+describe('fold labels', () => {
+  const columns = ['a', 'b', 'c', 'd'];
+
+  test('count the columns, and name what a trace reaches', () => {
+    assert.equal(lf.foldLabel(columns, [], false), '4 unchanged');
+    assert.equal(lf.foldLabel(columns, ['b'], false), 'b + 3 unchanged');
+    assert.equal(lf.foldLabel(columns, ['b', 'c'], false), '2 of 4 unchanged');
+    assert.equal(lf.foldLabel(columns, columns, false), '4 unchanged');
+    assert.equal(lf.foldLabel(columns, ['b'], true), 'Fold 4 unchanged');
+  });
+
+  test('a list of columns is cut off before it fills the card', () => {
+    assert.equal(lf.listColumns(columns), 'a, b, c, d');
+    const many = Array.from({ length: 25 }, (_, i) => 'c' + (i + 1));
+    assert.equal(lf.listColumns(many), many.slice(0, 20).join(', ') + ', and 5 more');
   });
 });
 
@@ -172,6 +323,33 @@ describe('buildDisplay', () => {
     ]);
     assert.equal(display.edges.length, 1);
     assert.deepEqual(display.edges[0].data.transformations, ['filter', 'sort', 'join']);
+  });
+
+  test('edges of folded columns meet at the fold row, one per pair of rows', () => {
+    const edges = ['a', 'b', 'c'].map((col) => lineageEdge('s', col, 't', col, 'identity', col));
+    const ends = (display) => display.edges.map((e) => [e.id, e.sourceHandle, e.targetHandle]);
+
+    const both = lf.buildDisplay(edges, { s: ['a', 'b', 'c'], t: ['a', 'b', 'c'] });
+    assert.deepEqual(ends(both), [['s.a.t.a', lf.FOLD_HANDLE, lf.FOLD_HANDLE]]);
+    assert.deepEqual(both.edges[0].data.columns, ['a', 'b', 'c']);
+    assert.deepEqual(both.drawnAs, { 's.a.t.a': 's.a.t.a', 's.b.t.b': 's.a.t.a', 's.c.t.c': 's.a.t.a' });
+
+    // Folded at one end only, every column keeps its own line
+    const one = lf.buildDisplay(edges, { s: ['a', 'b'] });
+    assert.deepEqual(ends(one), [
+      ['s.a.t.a', lf.FOLD_HANDLE, 'a'],
+      ['s.b.t.b', lf.FOLD_HANDLE, 'b'],
+      ['s.c.t.c', 'c', 'c']
+    ]);
+    assert.equal(one.edges[2], edges[2]);
+  });
+
+  test('an indirect edge goes to the header even when its target column is folded', () => {
+    const display = lf.buildDisplay(
+      [lineageEdge('s', 'k', 't', 'a', 'filter'), lineageEdge('s', 'k', 't', 'b', 'filter')],
+      { t: ['a', 'b'] }
+    );
+    assert.deepEqual(display.edges.map((e) => [e.sourceHandle, e.targetHandle]), [['k', lf.TABLE_HANDLE]]);
   });
 });
 
@@ -575,10 +753,10 @@ describe('SVG helpers', () => {
     assert.equal(lf.escapeHtml(2), '2');
   });
 
-  test('svgColumnsOf always returns an array', () => {
-    assert.deepEqual(lf.svgColumnsOf({ data: { columns: ['a', 'b'] } }), ['a', 'b']);
-    assert.deepEqual(lf.svgColumnsOf({ data: { columns: 'a' } }), ['a']);
-    assert.deepEqual(lf.svgColumnsOf({}), []);
+  test('columnsOf always returns an array', () => {
+    assert.deepEqual(lf.columnsOf({ data: { columns: ['a', 'b'] } }), ['a', 'b']);
+    assert.deepEqual(lf.columnsOf({ data: { columns: 'a' } }), ['a']);
+    assert.deepEqual(lf.columnsOf({}), []);
   });
 
   test('node height is the header plus one row per column', () => {
@@ -715,6 +893,29 @@ describe('renderSVG', () => {
     assert.equal(html.split('<path ').length - 1, 1);
     assert.ok(html.includes(', 244 ' + lf.SVG_HEADER_H / 2 + '"'));
     assert.ok(html.includes('Tables: 2 | Edges: 2'));
+  });
+
+  test('a long table is drawn folded, with the hidden names in a tooltip', () => {
+    const columns = ['a', '<b>', 'c'];
+    const x = {
+      nodes: [table('s', 'source', columns), table('t', 'target', columns.concat('n'), 400)],
+      edges: columns.map((col) => lineageEdge('s', col, 't', col, 'identity', col)),
+      options: { foldOver: 3 }
+    };
+    // Only t has more than three columns
+    const html = render(x);
+    assert.ok(html.includes('<title>a, &lt;b&gt;, c</title>'));
+    assert.ok(html.includes('>3 unchanged</text>'));
+    assert.equal(html.split('>a</text>').length - 1, 1);
+    assert.ok(html.includes('>n</text>'));
+    // The three edges leave their own rows and meet at the fold row
+    const foldY = html.match(/<text x="414" y="([-0-9.]+)"[^>]*>3 unchanged/)[1];
+    assert.equal(html.split(', 394 ' + foldY + '"').length - 1, 3);
+    assert.ok(html.includes('Tables: 2 | Edges: 3'));
+
+    const open = render(Object.assign({}, x, { options: {} }));
+    assert.equal(open.includes('unchanged'), false);
+    assert.equal(open.split('>a</text>').length - 1, 2);
   });
 
   test('labels, columns, and tooltips are escaped before reaching innerHTML', () => {

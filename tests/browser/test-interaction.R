@@ -1,13 +1,3 @@
-amber <- "rgb(245, 158, 11)"
-selected_row <- "rgb(254, 243, 199)"
-
-pane_corner <- function(page) {
-  js(page, "(function() {
-    var r = document.querySelector('.react-flow__pane').getBoundingClientRect();
-    return { x: r.left + 15, y: r.top + 15 };
-  })()")
-}
-
 # Checks for the cone's own 0.15: after a release by click or Escape the
 # pointer still rests on the row, so hover dimming (0.3) rightly remains
 expect_cone_released <- function(page) {

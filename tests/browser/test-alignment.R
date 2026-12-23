@@ -1,35 +1,3 @@
-# Screen-space distance, in px, between each end of every edge and the handle
-# it should touch. Edges leave the right edge of the source handle and arrive
-# at the left edge of the target handle, both at mid height.
-edge_offsets <- function(page) {
-  edges <- lapply(drawn_edges(page$x), function(e) {
-    e[c("id", "source", "sourceHandle", "target", "targetHandle")]
-  })
-  js(page, sprintf("(function(edges) { return edges.map(function(e) {
-    var s = __t.handle(e.source, e.sourceHandle, 'source').getBoundingClientRect();
-    var t = __t.handle(e.target, e.targetHandle, 'target').getBoundingClientRect();
-    var a = __t.pointOn(e.id, 0);
-    var b = __t.pointOn(e.id, 1);
-    return {
-      id: e.id,
-      source: Math.hypot(a.x - s.right, a.y - (s.top + s.height / 2)),
-      target: Math.hypot(b.x - t.left, b.y - (t.top + t.height / 2))
-    };
-  }); })(%s)", q(edges)))
-}
-
-# Measured offsets are 0.000px with a correct bundle. Without the
-# @xyflow/system patch they run from 50px to over 300px under an ancestor
-# scale, so 1px separates the two cleanly.
-expect_edges_on_handles <- function(page) {
-  offsets <- edge_offsets(page)
-  expect_length(offsets, length(drawn_edges(page$x)))
-  for (offset in offsets) {
-    expect_lt(offset$source, 1, label = paste("source end of", offset$id, "(px off its handle)"))
-    expect_lt(offset$target, 1, label = paste("target end of", offset$id, "(px off its handle)"))
-  }
-}
-
 scaled <- function(factor) {
   function(widget) {
     htmltools::div(

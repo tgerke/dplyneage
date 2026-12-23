@@ -84,49 +84,163 @@ HTMLWidgets.widget({
 // one output column: ol_indirect_kinds in R/openlineage.R
 var INDIRECT_KINDS = ['filter', 'join', 'group_by', 'sort'];
 
-// Handle on a table's header, for edges into the table as a whole. The tab
-// keeps it clear of column names, and unlike NUL it is legal in the XML
+// Handles that stand for no single column: a table's header, for edges into
+// the table as a whole, and the row its unchanged columns fold into. The tab
+// keeps them clear of column names, and unlike NUL it is legal in the XML
 // that PNG export serializes the DOM to.
 var TABLE_HANDLE = '\ttable';
+var FOLD_HANDLE = '\tunchanged';
 
 function isIndirect(edge) {
   return INDIRECT_KINDS.indexOf(edge.data && edge.data.transformation) !== -1;
 }
 
-// The edges to draw for a graph. R connects an indirect source to every
-// output column of the table it shapes, which buries a long table in
-// dashes, so those are drawn as one edge into the table's header.
-// `drawnAs` maps each lineage edge to the edge drawn for it: traces and
-// hovers walk the lineage, then light up the drawing.
-function buildDisplay(edges) {
+function columnsOf(node) {
+  var cols = (node.data && node.data.columns) || [];
+  return Array.isArray(cols) ? cols : [cols];
+}
+
+// The columns to fold in each table with more than `foldOver` of them: the
+// ones that every direct edge passes along under the same name. A rename is
+// classed identity as well, but it is worth seeing, and so is a column that
+// computes another one or shapes a whole table.
+function findFolds(nodes, edges, foldOver) {
+  var folds = {};
+  // R's Inf arrives as null
+  if (typeof foldOver !== 'number') {
+    return folds;
+  }
+  var arrives = {};
+  var leaves = {};
+  var changes = {};
+  edges.forEach(function(edge) {
+    var source = edge.source + '\u0000' + edge.sourceHandle;
+    var target = edge.target + '\u0000' + edge.targetHandle;
+    if (isIndirect(edge)) {
+      changes[source] = true;
+    } else if (edge.data && edge.data.transformation === 'identity' &&
+               edge.sourceHandle === edge.targetHandle) {
+      leaves[source] = true;
+      arrives[target] = true;
+    } else {
+      changes[source] = true;
+      changes[target] = true;
+    }
+  });
+  nodes.forEach(function(node) {
+    var columns = columnsOf(node);
+    if (columns.length <= foldOver) {
+      return;
+    }
+    // Columns start at a source table. In any other table, one that arrives
+    // from nowhere was made there: n() has no source column to draw
+    var passed = node.data && node.data.tableType === 'source' ? leaves : arrives;
+    var unchanged = columns.filter(function(col) {
+      var key = node.id + '\u0000' + col;
+      return passed[key] && !changes[key];
+    });
+    // Folding one column would only swap its row for another
+    if (unchanged.length > 1) {
+      folds[node.id] = unchanged;
+    }
+  });
+  return folds;
+}
+
+// Tables in one layer of the graph share an x and stack downward
+function sameLayer(a, b) {
+  return Math.abs(a.position.x - b.position.x) < SVG_NODE_W;
+}
+
+// R spaces tables for all of their rows. This closes the gaps that folding
+// leaves, shrinking each layer around its middle, which is where
+// layout_positions() lines the layers up.
+function compactLayout(nodes, folds) {
+  if (Object.keys(folds).length === 0) {
+    return nodes;
+  }
+  return nodes.map(function(node) {
+    var y = node.position.y;
+    nodes.forEach(function(other) {
+      if (folds[other.id] && sameLayer(node, other)) {
+        var saved = SVG_ROW_H * (folds[other.id].length - 1);
+        y += saved / 2 - (other.position.y < node.position.y ? saved : 0);
+      }
+    });
+    return Object.assign({}, node, { position: { x: node.position.x, y: y } });
+  });
+}
+
+// Text of a fold row. `traced` holds the folded columns a trace reaches, so
+// the row can name the one it stands for.
+function foldLabel(columns, traced, open) {
+  var n = columns.length;
+  if (open) {
+    return 'Fold ' + n + ' unchanged';
+  }
+  if (traced.length === 0 || traced.length === n) {
+    return n + ' unchanged';
+  }
+  return traced.length === 1
+    ? traced[0] + ' + ' + (n - 1) + ' unchanged'
+    : traced.length + ' of ' + n + ' unchanged';
+}
+
+// Column names for a hover card, cut off before they fill it
+function listColumns(columns) {
+  var max = 20;
+  var names = columns.slice(0, max).join(', ');
+  return columns.length > max ? names + ', and ' + (columns.length - max) + ' more' : names;
+}
+
+// The edges to draw for a graph, given the columns folded away in each
+// table. Two kinds of edge share a line. R connects an indirect source to
+// every output column of the table it shapes, which buries a long table in
+// dashes, so those are drawn as one edge into the table's header. And edges
+// between two folded rows have only those rows left to connect. `drawnAs`
+// maps each lineage edge to the edge drawn for it: traces and hovers walk
+// the lineage, then light up the drawing.
+function buildDisplay(edges, folded) {
+  folded = folded || {};
   var drawn = [];
   var drawnAs = {};
   var merged = {};
   var tableTargets = {};
+  function handleFor(nodeId, column) {
+    return folded[nodeId] && folded[nodeId].indexOf(column) !== -1 ? FOLD_HANDLE : column;
+  }
   edges.forEach(function(edge) {
-    if (!isIndirect(edge)) {
+    var sourceHandle = handleFor(edge.source, edge.sourceHandle);
+    var targetHandle = isIndirect(edge) ? TABLE_HANDLE : handleFor(edge.target, edge.targetHandle);
+    if (sourceHandle === edge.sourceHandle && targetHandle === edge.targetHandle) {
       drawnAs[edge.id] = edge.id;
       drawn.push(edge);
       return;
     }
-    var key = [edge.source, edge.sourceHandle, edge.target].join('\u0000');
+    var key = [edge.source, sourceHandle, edge.target, targetHandle].join('\u0000');
     var line = merged[key];
     if (!line) {
       line = merged[key] = Object.assign({}, edge, {
-        targetHandle: TABLE_HANDLE,
-        data: Object.assign({}, edge.data, { transformations: [] })
+        sourceHandle: sourceHandle,
+        targetHandle: targetHandle,
+        data: Object.assign({}, edge.data, { transformations: [], columns: [] })
       });
-      tableTargets[edge.target] = true;
       drawn.push(line);
+    }
+    if (targetHandle === TABLE_HANDLE) {
+      tableTargets[edge.target] = true;
     }
     [].concat(edge.data.transformations || edge.data.transformation).forEach(function(kind) {
       if (line.data.transformations.indexOf(kind) === -1) {
         line.data.transformations.push(kind);
       }
     });
+    if (line.data.columns.indexOf(edge.sourceHandle) === -1) {
+      line.data.columns.push(edge.sourceHandle);
+    }
     drawnAs[edge.id] = line.id;
   });
-  return { edges: drawn, drawnAs: drawnAs, tableTargets: tableTargets };
+  return { edges: drawn, drawnAs: drawnAs, tableTargets: tableTargets, folded: folded };
 }
 
 // Assign each target column its own vertical "lane" (a fraction of the
@@ -141,7 +255,8 @@ function computeLaneFractions(nodes, edges) {
       cols = [cols];
     }
     var lookup = {};
-    lookup[TABLE_HANDLE] = -1;
+    lookup[TABLE_HANDLE] = -2;
+    lookup[FOLD_HANDLE] = -1;
     cols.forEach(function(col, i) { lookup[col] = i; });
     columnOrder[node.id] = lookup;
   });
@@ -507,17 +622,28 @@ function renderReactFlow(el, x, width, height, state) {
 
   var edgeTypes = LineageEdge ? { lineage: LineageEdge } : {};
 
+  var folds = findFolds(x.nodes || [], x.edges || [], opts.foldOver);
+
   // Ensure nodes are connectable with default styling
-  var initialNodes = (x.nodes || []).map(function(node) {
+  var initialNodes = compactLayout(x.nodes || [], folds).map(function(node) {
     return Object.assign({}, node, {
       type: node.type || 'default',
       draggable: true
     });
   });
 
-  var display = buildDisplay(x.edges || []);
-  var laneFractions = computeLaneFractions(x.nodes || [], display.edges);
   var adjacency = buildAdjacency(x.edges || []);
+
+  // The drawing when the viewer has opened the folds of these tables
+  function displayWith(opened) {
+    var folded = {};
+    Object.keys(folds).forEach(function(nodeId) {
+      if (!opened[nodeId]) {
+        folded[nodeId] = folds[nodeId];
+      }
+    });
+    return buildDisplay(x.edges || [], folded);
+  }
 
   // Column metadata for the hover tooltip, keyed by node id
   var columnMeta = {};
@@ -538,21 +664,24 @@ function renderReactFlow(el, x, width, height, state) {
     return edge.style && edge.style.strokeDasharray;
   });
 
-  var initialEdges = display.edges.map(function(edge) {
-    var data = Object.assign({}, edge.data);
-    if (typeof data.laneFraction !== 'number') {
-      var lane = laneFractions[edge.target + '\u0000' + edge.targetHandle];
-      if (lane !== undefined) {
-        data.laneFraction = lane;
+  function flowEdges(display) {
+    var laneFractions = computeLaneFractions(x.nodes || [], display.edges);
+    return display.edges.map(function(edge) {
+      var data = Object.assign({}, edge.data);
+      if (typeof data.laneFraction !== 'number') {
+        var lane = laneFractions[edge.target + '\u0000' + edge.targetHandle];
+        if (lane !== undefined) {
+          data.laneFraction = lane;
+        }
       }
-    }
-    return Object.assign({}, edge, {
-      type: edge.type || defaultEdgeType,
-      animated: edge.animated || false,
-      data: data
+      return Object.assign({}, edge, {
+        type: edge.type || defaultEdgeType,
+        animated: edge.animated || false,
+        data: data
+      });
     });
-  });
-  
+  }
+
   try {
     var FlowComponent = function() {
       var useState = React.useState;
@@ -564,9 +693,39 @@ function renderReactFlow(el, x, width, height, state) {
       var nodes = nodesState[0];
       var setNodes = nodesState[1];
 
-      var edgesState = useState(initialEdges);
+      // Long tables whose fold the viewer has opened, by node id
+      var openedState = useState({});
+      var opened = openedState[0];
+      var setOpened = openedState[1];
+      var display = useMemo(function() {
+        return displayWith(opened);
+      }, [opened]);
+
+      var edgesState = useState(function() { return flowEdges(display); });
       var edges = edgesState[0];
       var setEdges = edgesState[1];
+
+      // The table grows or shrinks in place, so the tables below it move by
+      // the same amount. The viewport stays put, and with it the fold row
+      // under the pointer.
+      function toggleFold(nodeId) {
+        var next = Object.assign({}, opened);
+        next[nodeId] = !opened[nodeId];
+        var growth = SVG_ROW_H * folds[nodeId].length * (next[nodeId] ? 1 : -1);
+        setOpened(next);
+        setEdges(flowEdges(displayWith(next)));
+        setNodes(function(nds) {
+          var table = nds.find(function(n) { return n.id === nodeId; });
+          return nds.map(function(n) {
+            if (!sameLayer(n, table) || n.position.y <= table.position.y) {
+              return n;
+            }
+            return Object.assign({}, n, {
+              position: { x: n.position.x, y: n.position.y + growth }
+            });
+          });
+        });
+      }
 
       // State for tracking hovered column
       var hoveredHandleState = useState(null);
@@ -597,10 +756,25 @@ function renderReactFlow(el, x, width, height, state) {
         });
       }, []);
 
+      var coneInfo = useMemo(function() {
+        if (!selectedColumn) {
+          return null;
+        }
+        return computeCone(adjacency, selectedColumn);
+      }, [selectedColumn]);
+
+      // The columns folded away in a table that the trace reaches
+      function tracedIn(nodeId) {
+        return (display.folded[nodeId] || []).filter(function(col) {
+          return coneInfo && coneInfo.columnKeys[nodeId + '\u0000' + col];
+        });
+      }
+
       // Floating tooltip with the hovered column's type and label,
       // anchored to the row's handle DOM node. It re-measures on pan and
       // zoom (moveVersion) so the card stays glued to its row; nothing
-      // renders for columns with no captured metadata.
+      // renders for columns with no captured metadata. On a fold row it
+      // lists the columns inside.
       var tooltipState = useState(null);
       var tooltip = tooltipState[0];
       var setTooltip = tooltipState[1];
@@ -613,8 +787,15 @@ function renderReactFlow(el, x, width, height, state) {
           return;
         }
         var meta = columnMeta[hoveredHandle.nodeId] || {};
-        var type = (meta.types || {})[hoveredHandle.handleId];
-        var label = (meta.labels || {})[hoveredHandle.handleId];
+        var title = hoveredHandle.handleId;
+        var type = (meta.types || {})[title];
+        var label = (meta.labels || {})[title];
+        var folded = display.folded[hoveredHandle.nodeId];
+        if (folded && title === FOLD_HANDLE) {
+          var traced = tracedIn(hoveredHandle.nodeId);
+          title = foldLabel(folded, traced, false);
+          label = listColumns(traced.length > 0 ? traced : folded);
+        }
         if (!type && !label) {
           setTooltip(null);
           return;
@@ -648,18 +829,19 @@ function renderReactFlow(el, x, width, height, state) {
           ? (targetHandle || sourceHandle).getBoundingClientRect()
           : rightRect;
         setTooltip({
-          column: hoveredHandle.handleId,
+          title: title,
           type: type,
           label: label,
           left: flip ? leftRect.left - wrapRect.left - 12 : left,
           top: rightRect.top + rightRect.height / 2 - wrapRect.top,
           flip: flip
         });
-      }, [hoveredHandle, moveVersion]);
+      }, [hoveredHandle, moveVersion, display, coneInfo]);
 
       // Hovered edge, anchored at the pointer. Edge labels are truncated,
       // so this card is where the full expression lives; indirect edges
-      // carry no expression and name their kinds instead.
+      // carry no expression and name their kinds instead, and an edge
+      // between fold rows names the columns it stands for.
       var edgeTipState = useState(null);
       var edgeTip = edgeTipState[0];
       var setEdgeTip = edgeTipState[1];
@@ -673,10 +855,16 @@ function renderReactFlow(el, x, width, height, state) {
         var left = x + 14;
         // Flip to the pointer's left when the card would leave the pane
         var flip = left + 280 > wrapRect.width;
+        var note = null;
+        if (isIndirect(edge)) {
+          note = 'Applies to the whole table';
+        } else if (data.columns && data.columns.length > 1) {
+          note = listColumns(data.columns);
+        }
         setEdgeTip({
-          expression: data.expression,
+          expression: note ? null : data.expression,
           kinds: [].concat(data.transformations || data.transformation || 'lineage'),
-          indirect: isIndirect(edge),
+          note: note,
           left: flip ? x - 14 : left,
           top: event.clientY - wrapRect.top,
           flip: flip
@@ -728,13 +916,6 @@ function renderReactFlow(el, x, width, height, state) {
         : 'light';
       var themeColors = THEME_COLORS[theme];
 
-      var coneInfo = useMemo(function() {
-        if (!selectedColumn) {
-          return null;
-        }
-        return computeCone(adjacency, selectedColumn);
-      }, [selectedColumn]);
-
       // Report the traced column to Shiny as input$<outputId>_selected;
       // the initial run publishes null so the input always exists
       useEffect(function() {
@@ -748,21 +929,21 @@ function renderReactFlow(el, x, width, height, state) {
         }
       }, [selectedColumn]);
 
-      // Update nodes to inject the callbacks, per-node cone state, and the
-      // theme-resolved palette
+      // Update nodes to inject the callbacks, the rows to show, per-node
+      // cone state, and the theme-resolved palette
       var nodesWithCallback = useMemo(function() {
         return nodes.map(function(node) {
+          var folded = display.folded[node.id] || [];
+          var columns = columnsOf(node).filter(function(col) {
+            return folded.indexOf(col) === -1;
+          });
           var dimmed = false;
           var dimmedColumns = [];
           var selected = null;
           if (coneInfo) {
             dimmed = !coneInfo.nodeIds[node.id];
             if (!dimmed) {
-              var cols = (node.data && node.data.columns) || [];
-              if (!Array.isArray(cols)) {
-                cols = [cols];
-              }
-              dimmedColumns = cols.filter(function(col) {
+              dimmedColumns = columns.filter(function(col) {
                 return !coneInfo.columnKeys[node.id + '\u0000' + col];
               });
             }
@@ -770,8 +951,23 @@ function renderReactFlow(el, x, width, height, state) {
               selected = selectedColumn.handleId;
             }
           }
+          var fold = null;
+          if (folds[node.id]) {
+            var open = folded.length === 0;
+            var traced = tracedIn(node.id);
+            fold = {
+              handle: FOLD_HANDLE,
+              open: open,
+              label: foldLabel(folds[node.id], traced, open),
+              dimmed: !!coneInfo && !dimmed && !open && traced.length === 0,
+              selected: folded.indexOf(selected) !== -1,
+              onToggle: function() { toggleFold(node.id); }
+            };
+          }
           return Object.assign({}, node, {
             data: Object.assign({}, node.data, {
+              columns: columns,
+              fold: fold,
               tableHandle: display.tableTargets[node.id] ? TABLE_HANDLE : null,
               colors: themeNodeColors(node, theme),
               onColumnHover: onColumnHover,
@@ -782,7 +978,7 @@ function renderReactFlow(el, x, width, height, state) {
             })
           });
         });
-      }, [nodes, onColumnHover, onColumnClick, coneInfo, selectedColumn, theme]);
+      }, [nodes, onColumnHover, onColumnClick, coneInfo, selectedColumn, theme, display]);
 
       // Edge base styles re-grounded for the resolved theme. Labels carry
       // the canvas color as a halo so they knock out the lines they cross
@@ -817,9 +1013,12 @@ function renderReactFlow(el, x, width, height, state) {
         }
         var hovered = {};
         if (hoveredHandle) {
-          var hoveredKey = hoveredHandle.nodeId + '\u0000' + hoveredHandle.handleId;
-          [adjacency.out, adjacency.inn].forEach(function(steps) {
-            (steps[hoveredKey] || []).forEach(function(step) {
+          var hoveredColumns = hoveredHandle.handleId === FOLD_HANDLE
+            ? folds[hoveredHandle.nodeId]
+            : [hoveredHandle.handleId];
+          hoveredColumns.forEach(function(col) {
+            var key = hoveredHandle.nodeId + '\u0000' + col;
+            (adjacency.out[key] || []).concat(adjacency.inn[key] || []).forEach(function(step) {
               hovered[display.drawnAs[step.edgeId]] = true;
             });
           });
@@ -857,7 +1056,7 @@ function renderReactFlow(el, x, width, height, state) {
             })
           });
         });
-      }, [themedEdges, hoveredHandle, coneInfo, themeColors]);
+      }, [themedEdges, hoveredHandle, coneInfo, themeColors, display]);
       
       // Handle node changes (dragging, selecting, etc.)
       var onNodesChange = useCallback(function(changes) {
@@ -966,7 +1165,7 @@ function renderReactFlow(el, x, width, height, state) {
               React.createElement('div', {
                 key: 'name',
                 style: { fontWeight: 600 }
-              }, tooltip.column),
+              }, tooltip.title),
               tooltip.type
                 ? React.createElement('div', {
                     key: 'type',
@@ -989,11 +1188,11 @@ function renderReactFlow(el, x, width, height, state) {
                   key: 'kind',
                   style: { fontWeight: 600, textTransform: 'capitalize' }
                 }, edgeTip.kinds.join(', ').replace(/_/g, ' ')),
-                edgeTip.indirect
+                edgeTip.note
                   ? React.createElement('div', {
-                      key: 'scope',
+                      key: 'note',
                       style: { marginTop: '3px', lineHeight: '1.35' }
-                    }, 'Applies to the whole table')
+                    }, edgeTip.note)
                   : null,
                 edgeTip.expression
                   ? React.createElement('div', {
@@ -1095,19 +1294,14 @@ var SVG_NODE_W = 200;
 var SVG_HEADER_H = 44;
 var SVG_ROW_H = 33;
 
-function svgColumnsOf(node) {
-  var cols = (node.data && node.data.columns) || [];
-  return Array.isArray(cols) ? cols : [cols];
-}
-
 function svgNodeHeight(node) {
-  return SVG_HEADER_H + SVG_ROW_H * svgColumnsOf(node).length;
+  return SVG_HEADER_H + SVG_ROW_H * columnsOf(node).length;
 }
 
 // Column-row anchor for an edge endpoint; header center when the handle
 // isn't among the node's declared columns
 function svgAnchorY(node, handle) {
-  var i = svgColumnsOf(node).indexOf(handle);
+  var i = columnsOf(node).indexOf(handle);
   if (i === -1) {
     return node.position.y + SVG_HEADER_H / 2;
   }
@@ -1133,6 +1327,21 @@ function renderSVG(el, x, width, height) {
   var dark = theme === 'dark';
   var t = THEME_COLORS[theme];
 
+  // Drawn as the interactive widget opens: long tables folded, with the
+  // fold row standing in for its columns
+  var folds = findFolds(nodes, edges, opts.foldOver);
+  nodes = compactLayout(nodes, folds).map(function(node) {
+    var fold = folds[node.id];
+    return !fold ? node : Object.assign({}, node, {
+      data: Object.assign({}, node.data, {
+        columns: [FOLD_HANDLE].concat(columnsOf(node).filter(function(col) {
+          return fold.indexOf(col) === -1;
+        }))
+      })
+    });
+  });
+  var drawnEdges = buildDisplay(edges, folds).edges;
+
   // Frame the drawing around the actual content
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   nodes.forEach(function(node) {
@@ -1155,7 +1364,6 @@ function renderSVG(el, x, width, height) {
     '; border: 1px solid ' + (dark ? '#3f3f46' : '#e0e0e0') + '; display: block;">';
 
   // One arrowhead marker per distinct edge color, so arrows match lines
-  var drawnEdges = buildDisplay(edges).edges;
   var markerIds = {};
   var defs = '';
   drawnEdges.forEach(function(edge) {
@@ -1204,7 +1412,7 @@ function renderSVG(el, x, width, height) {
   nodes.forEach(function(node) {
     var nx = node.position.x;
     var ny = node.position.y;
-    var columns = svgColumnsOf(node);
+    var columns = columnsOf(node);
     var nodeH = svgNodeHeight(node);
     var colors = themeNodeColors(node, theme);
     if (!colors.bg) {
@@ -1234,9 +1442,13 @@ function renderSVG(el, x, width, height) {
           '" y2="' + rowY + '" stroke="' + (colors.rowBorder || t.rowBorder) + '" stroke-width="1"/>';
       }
       // Native SVG tooltip: "column — type", the label on its own line;
-      // rows without metadata get no <title> at all
+      // rows without metadata get no <title> at all. A fold row can't be
+      // opened here, so its tooltip names every column inside
       var tip = '';
-      if (rowTypes[column] || rowLabels[column]) {
+      if (column === FOLD_HANDLE) {
+        tip = folds[node.id].join(', ');
+        column = foldLabel(folds[node.id], [], false);
+      } else if (rowTypes[column] || rowLabels[column]) {
         tip = column + (rowTypes[column] ? ' — ' + rowTypes[column] : '');
         if (rowLabels[column]) {
           tip += '\n' + rowLabels[column];
@@ -1286,6 +1498,12 @@ if (typeof module !== 'undefined' && module.exports) {
     SVG_HEADER_H: SVG_HEADER_H,
     SVG_ROW_H: SVG_ROW_H,
     TABLE_HANDLE: TABLE_HANDLE,
+    FOLD_HANDLE: FOLD_HANDLE,
+    columnsOf: columnsOf,
+    findFolds: findFolds,
+    compactLayout: compactLayout,
+    foldLabel: foldLabel,
+    listColumns: listColumns,
     buildDisplay: buildDisplay,
     computeLaneFractions: computeLaneFractions,
     buildAdjacency: buildAdjacency,
@@ -1299,7 +1517,6 @@ if (typeof module !== 'undefined' && module.exports) {
     exportPng: exportPng,
     watchContainerSize: watchContainerSize,
     escapeHtml: escapeHtml,
-    svgColumnsOf: svgColumnsOf,
     svgNodeHeight: svgNodeHeight,
     svgAnchorY: svgAnchorY,
     svgTruncate: svgTruncate,

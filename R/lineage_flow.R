@@ -23,6 +23,17 @@
 #' the drawing combines those edges: [lineage_edges()] and the exports
 #' list one per output column.
 #'
+#' A table with more than `fold_over` columns opens with its unchanged
+#' columns folded into one row, such as "23 unchanged". Clicking the row
+#' shows them in place, and clicking it again folds them. A column counts
+#' as unchanged when every direct edge on it passes it along under the
+#' same name. Renamed columns, computed columns and the columns they are
+#' computed from, and columns with no source, such as `n()`, stay visible.
+#' So do columns that filter, join, group, or sort a table, if the lineage
+#' was extracted with `include_indirect = TRUE`. Edges made with
+#' [create_column_edge()] do not record a transformation, so a diagram
+#' built by hand never folds.
+#'
 #' @param nodes The output of [extract_lineage()], or a list of nodes
 #'   created with [create_table_node()].
 #' @param edges A list of edges created with [create_column_edge()].
@@ -43,6 +54,8 @@
 #'   `theme = "dark"` explicitly.
 #' @param export_button If `TRUE` (the default), the zoom controls gain a
 #'   button that downloads the diagram as a PNG.
+#' @param fold_over Fold the unchanged columns of tables with more than
+#'   this many columns (see Details). `Inf` never folds.
 #' @return An htmlwidget that prints in the RStudio viewer, R Markdown /
 #'   Quarto documents, and Shiny apps.
 #' @seealso [extract_lineage()] to compute lineage automatically;
@@ -71,8 +84,12 @@
 #'   lineage_flow()
 lineage_flow <- function(nodes = list(), edges = list(), width = NULL, height = NULL,
                          elementId = NULL, minimap = FALSE, legend = TRUE,
-                         theme = c("light", "dark", "auto"), export_button = TRUE) {
+                         theme = c("light", "dark", "auto"), export_button = TRUE,
+                         fold_over = 15) {
   theme <- match.arg(theme)
+  if (!is.numeric(fold_over) || length(fold_over) != 1 || is.na(fold_over)) {
+    stop("`fold_over` must be a single number, or Inf to never fold.", call. = FALSE)
+  }
 
   # Detect if 'nodes' is actually the output from extract_lineage()
   # (a list with both $nodes and $edges components)
@@ -98,7 +115,8 @@ lineage_flow <- function(nodes = list(), edges = list(), width = NULL, height = 
       minimap = isTRUE(minimap),
       legend = isTRUE(legend),
       theme = theme,
-      exportButton = isTRUE(export_button)
+      exportButton = isTRUE(export_button),
+      foldOver = fold_over
     )
   )
   
