@@ -678,23 +678,38 @@ test_that("the engines agree whatever case names are in", {
     sqlite = dbplyr::simulate_sqlite()
   )
   cases <- list(lower = tolower, upper = toupper, mixed = tools::toTitleCase)
+  # Tables and columns vary separately, because clinical data often has
+  # USUBJID in a table called dm
+  grid <- expand.grid(
+    columns = names(cases), tables = names(cases), backend = names(backends),
+    stringsAsFactors = FALSE
+  )
 
-  for (backend in names(backends)) {
-    for (case in names(cases)) {
-      as_case <- cases[[case]]
-      sim <- function(table, columns) {
-        dbplyr::tbl_lazy(
-          stats::setNames(data.frame(1, 2), as_case(columns)),
-          con = backends[[backend]], name = as_case(table)
-        )
-      }
-      amount <- as.name(as_case("amount"))
-      query <- sim("orders", c("id", "amount")) |>
-        dplyr::filter(!!amount > 1) |>
-        dplyr::mutate(!!as_case("double") := !!amount * 2) |>
-        dplyr::left_join(sim("customers", c("id", "age")), by = as_case("id"))
-      expect_engines_agree(query, paste(backend, case), include_indirect = TRUE)
+  for (i in seq_len(nrow(grid))) {
+    column_case <- cases[[grid$columns[i]]]
+    table_case <- cases[[grid$tables[i]]]
+    sim <- function(table, columns) {
+      dbplyr::tbl_lazy(
+        stats::setNames(data.frame(1, 2), column_case(columns)),
+        con = backends[[grid$backend[i]]], name = table_case(table)
+      )
     }
+    age <- as.name(column_case("age"))
+    query <- sim("dm", c("usubjid", "age")) |>
+      dplyr::filter(!!age > 65) |>
+      dplyr::mutate(!!column_case("double") := !!age * 2) |>
+      dplyr::left_join(
+        sim("adlb", c("usubjid", "aval")),
+        by = column_case("usubjid")
+      )
+    expect_engines_agree(
+      query,
+      sprintf(
+        "%s, %s table, %s columns",
+        grid$backend[i], grid$tables[i], grid$columns[i]
+      ),
+      include_indirect = TRUE
+    )
   }
 })
 
