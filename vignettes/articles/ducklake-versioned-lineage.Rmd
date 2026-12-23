@@ -67,7 +67,7 @@ publish <- function(recipe, name, message) {
     lineage_json(extract_lineage(setNames(list(recipe), name)), pretty = FALSE)
   }
   with_transaction(
-    replace_table(recipe, name),
+    create_table(recipe, name, replace = TRUE),
     author = "pipeline",
     commit_message = message,
     commit_extra_info = lineage
