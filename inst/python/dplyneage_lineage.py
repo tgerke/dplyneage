@@ -21,9 +21,59 @@ def _table_name(table):
     return ".".join(part.name for part in table.parts if part.name)
 
 
-def _normalize_schema(schema):
+def _spell_names(entries, tree, dialect, exact_names):
+    """Yield the (table name parts, columns) entries of a schema with each
+    name spelled the way `tree`, a query with folded names, spells it.
+
+    A schema can't say which of its names need quotes, so the query decides,
+    and columns it never reads follow the rest of their table. Two kinds of
+    names say nothing about how a table spells its own: the aliases the query
+    hands out, and a bare name that is listed as it stands elsewhere. Where
+    the query gives no clue, `exact_names` says whether names need quotes.
+    """
+    read, aliases = set(), set()
+    for identifier in tree.find_all(exp.Identifier):
+        is_alias = isinstance(identifier.parent, (exp.Alias, exp.TableAlias))
+        (aliases if is_alias else read).add(identifier.name)
+    from_tables = read - aliases
+    listed = {name for parts, cols in entries for name in [*parts, *cols]}
+
+    def spellings(name):
+        """`name` quoted, bare, and as the query reads it (None if it doesn't)"""
+        bare = normalize_identifiers(name, dialect=dialect).name
+        quoted = exp.to_identifier(name, quoted=True)
+        quoted = normalize_identifiers(quoted, dialect=dialect).name
+        if name in read:
+            # bigquery folds quoted names too, but not those of qualified
+            # tables, which sqlglot only recognizes inside a query
+            quoted = name
+        if quoted in from_tables:
+            return quoted, bare, quoted
+        if bare in from_tables and bare not in listed:
+            return quoted, bare, bare
+        return quoted, bare, quoted if quoted in read else None
+
+    for parts, cols in entries:
+        names = {name: spellings(name) for name in [*parts, *cols]}
+        clues = [
+            found != bare for quoted, bare, found in names.values()
+            if found and quoted != bare
+        ]
+        needs_quotes = any(clues) if clues else exact_names
+        spelled = {
+            name: found or (quoted if needs_quotes else bare)
+            for name, (quoted, bare, found) in names.items()
+        }
+        yield (
+            [spelled[part] for part in parts],
+            {spelled[col]: type_ for col, type_ in cols.items()},
+        )
+
+
+def _normalize_schema(schema, tree, dialect, exact_names):
     """Accept {table: [col, ...]} or {table: {col: type}}, with optionally
     qualified table keys ("db.table"); return (nested sqlglot schema, warning).
+    See _spell_names() for the other arguments.
 
     sqlglot's MappingSchema requires every table at the same nesting depth,
     so a schema mixing qualified and unqualified names is dropped with a
@@ -52,7 +102,7 @@ def _normalize_schema(schema):
             "needs a uniform nesting depth, so the schema was ignored."
         )
     nested = {}
-    for parts, coldict in entries:
+    for parts, coldict in _spell_names(entries, tree, dialect, exact_names):
         node = nested
         for part in parts[:-1]:
             node = node.setdefault(part, {})
@@ -363,8 +413,8 @@ def _name_starred_columns(tree, schema):
                         note(source, key)
 
 
-def _bind_names(parsed, schema, dialect):
-    """Copy of `parsed` with the bare column names attributed in every scope
+def _bind_names(folded, schema, dialect):
+    """Copy of `folded` with the bare column names attributed in every scope
     that reads a table whose columns are unknown.
 
     Extraction without a schema depends on a guess that sqlglot used to make
@@ -377,8 +427,7 @@ def _bind_names(parsed, schema, dialect):
     sources could own stays bare, or becomes a plain identifier where a bare
     column would make sqlglot reject the query.
     """
-    tree = normalize_identifiers(parsed.copy(), dialect=dialect)
-    tree = qualify_tables(tree, dialect=dialect)
+    tree = qualify_tables(folded.copy(), dialect=dialect)
     schema = MappingSchema(schema or {}, dialect=dialect)
     dialect = Dialect.get_or_raise(dialect)
     for scope in traverse_scope(tree):
@@ -465,17 +514,18 @@ def _classify(expr):
     return "transformation"
 
 
-def _select_info(expression, dialect):
+def _select_info(expression, named, dialect):
     """Map each output column name to its defining expression SQL and its
-    kind, read from the outermost select list as written."""
+    kind, read from the outermost select list as written. The names come from
+    `named`, the same query with its names folded."""
     try:
-        selects = expression.selects
+        selects = zip(expression.selects, named.selects)
     except Exception:
         return {}
     info = {}
-    for select in selects:
+    for select, output in selects:
         inner = select.this if isinstance(select, exp.Alias) else select
-        info[select.alias_or_name] = {
+        info[output.alias_or_name] = {
             "expression": inner.sql(dialect=dialect),
             "type": _classify(inner),
         }
@@ -521,11 +571,16 @@ def _computes(node):
 
 
 def _unqualified_sql(expr, dialect):
-    """Render without table qualifiers so inner-hop labels read like the
-    as-written outer ones. transform() copies; the Node tree is untouched."""
-    return expr.transform(
+    """Render without table qualifiers, and with names as the query spells
+    them, so inner-hop labels read like the as-written outer ones. transform()
+    copies; the Node tree is untouched."""
+    expr = expr.transform(
         lambda n: exp.column(n.this) if isinstance(n, exp.Column) else n
-    ).sql(dialect=dialect)
+    )
+    for identifier in expr.find_all(exp.Identifier):
+        for arg, value in identifier.meta.get("written", {}).items():
+            identifier.set(arg, value)
+    return expr.sql(dialect=dialect)
 
 
 def _computed_kind(node, dialect):
@@ -669,8 +724,11 @@ def _indirect_refs(qualified, dialect):
     return refs
 
 
-def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
-    """Extract column-level lineage from a SQL query.
+def extract_lineage(
+    sql, dialect="duckdb", schema=None, include_indirect=False, exact_names=False
+):
+    """Extract column-level lineage from a SQL query. `exact_names` says that
+    `schema` spells names as the database stores them.
 
     Returns a dict with:
       tables:   base table references
@@ -678,17 +736,24 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
       warnings: human-readable notes about anything that could not be traced
       indirect: (only with include_indirect) [{table, column_name, kind}]
     """
-    schema, schema_warning = _normalize_schema(schema)
     parsed = parse_one(sql, dialect=dialect)
+    for identifier in parsed.find_all(exp.Identifier):
+        identifier.meta["written"] = dict(identifier.args)
+    # Fold names once, the way the database would, and compare them exactly
+    # from then on: sqlglot takes the names in a schema, and the one passed to
+    # lineage(), for bare ones and would fold them away from a quoted match
+    folded = normalize_identifiers(parsed.copy(), dialect=dialect)
+    schema, schema_warning = _normalize_schema(schema, folded, dialect, exact_names)
+    dialect = f"{dialect}, normalization_strategy=case_sensitive"
     warnings = []
     if schema_warning:
         warnings.append(schema_warning)
 
     # Qualify (with schema when available) so stars expand and unqualified
-    # columns resolve to their tables. Fall back to the raw parse on failure.
-    tree = parsed
+    # columns resolve to their tables. Go on without if that fails.
+    tree = folded
     try:
-        tree = _bind_names(parsed, schema, dialect)
+        tree = _bind_names(folded, schema, dialect)
         qualified = qualify(
             tree.copy(),
             schema=schema,
@@ -697,7 +762,7 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
         )
     except SqlglotError as err:
         warnings.append(f"Could not fully qualify query: {err}")
-        qualified = parsed
+        qualified = folded
 
     output_names = qualified.named_selects
     if "*" in output_names:
@@ -710,8 +775,8 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
 
     # Prefer the expression as written; star-expanded columns only exist in
     # the qualified tree
-    info = _select_info(qualified, dialect)
-    info.update(_select_info(parsed, dialect))
+    info = _select_info(qualified, qualified, dialect)
+    info.update(_select_info(parsed, folded, dialect))
 
     columns = []
     for name in output_names:

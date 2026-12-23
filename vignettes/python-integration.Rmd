@@ -140,7 +140,7 @@ extract_lineage(query, dialect = "bigquery")
 extract_lineage(query, dialect = "mysql")
 ```
 
-The dialect should match your database backend to ensure accurate parsing. See the [sqlglot documentation](https://sqlglot.com/) for the full list of dialects.
+The dialect should match your database backend to ensure accurate parsing. It also decides how names are compared: `"Amount"` and `Amount` are the same column on duckdb, but two different ones on Postgres, Snowflake, and Oracle. In the lineage of a SQL string, unquoted names appear in the case the database folds them to, which is upper case on Snowflake and Oracle and lower case on most others. See the [sqlglot documentation](https://sqlglot.com/) for the full list of dialects.
 
 ## Performance
 

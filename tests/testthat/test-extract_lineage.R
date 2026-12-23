@@ -339,6 +339,165 @@ test_that("dialect is forwarded to sqlglot", {
   expect_edges(lineage, "orders.amount -> amount_chr")
 })
 
+test_that("quoted names keep their case where bare names are folded", {
+  skip_if_no_sqlglot()
+
+  expect_edges(
+    extract_lineage(
+      'SELECT "AVAL" AS "BASE", Usubjid AS Id FROM adsl',
+      dialect = "postgres"
+    ),
+    c("adsl.AVAL -> BASE", "adsl.usubjid -> id")
+  )
+  # These two store bare names in upper case, so "amount" is not amount
+  for (dialect in c("snowflake", "oracle")) {
+    expect_edges(
+      extract_lineage(
+        'SELECT "amount" AS "double", amount AS total FROM orders',
+        dialect = dialect
+      ),
+      c("ORDERS.amount -> double", "ORDERS.AMOUNT -> TOTAL")
+    )
+  }
+})
+
+test_that("a schema covers quoted and bare names", {
+  skip_if_no_sqlglot()
+
+  expect_no_warning(
+    starred <- extract_lineage(
+      'SELECT * FROM "ADSL" WHERE "AGE" > 65',
+      dialect = "postgres",
+      schema = list(ADSL = c("USUBJID", "AGE"))
+    )
+  )
+  expect_edges(starred, c("ADSL.USUBJID -> USUBJID", "ADSL.AGE -> AGE"))
+
+  expect_no_warning(
+    joined <- extract_lineage(
+      'SELECT o.*, "name" FROM "orders" o JOIN "customers" c ON o."id" = c."id"',
+      dialect = "snowflake",
+      schema = list(orders = c("id", "amount"), customers = c("id", "name"))
+    )
+  )
+  expect_edges(joined, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "customers.name -> name"
+  ))
+
+  # The query decides which of the schema's names were meant as bare
+  mixed <- extract_lineage(
+    'SELECT o.id, "amount" FROM orders o JOIN customers c ON o.id = c.id',
+    dialect = "snowflake",
+    schema = list(orders = c("id", "amount"), customers = c("id", "name"))
+  )
+  expect_edges(mixed, c("ORDERS.ID -> ID", "ORDERS.amount -> amount"))
+})
+
+test_that("a query's own aliases do not decide how a table spells a column", {
+  skip_if_no_sqlglot()
+
+  # The tables have ID, AMOUNT, and NAME; the quoted names only come out
+  snowflake <- function(sql) {
+    extract_lineage(
+      sql,
+      dialect = "snowflake",
+      schema = list(orders = c("id", "amount"), customers = c("id", "name"))
+    )
+  }
+  expect_no_warning({
+    through_star <- snowflake(
+      'WITH o AS (SELECT * FROM orders),
+       renamed AS (SELECT id AS "id", amount AS "amount" FROM o)
+       SELECT * FROM renamed'
+    )
+    beside_star <- snowflake(
+      'SELECT *, amount * 2 AS "amount" FROM orders ORDER BY "amount"'
+    )
+    joined <- snowflake(
+      'SELECT o.id AS "id", name AS "name"
+       FROM orders o JOIN customers c ON o.id = c.id ORDER BY "name"'
+    )
+    reused <- snowflake(
+      'SELECT amount AS "amount", "amount" * 2 AS "double" FROM orders'
+    )
+    same_name <- snowflake(
+      'WITH "orders" AS (SELECT * FROM orders) SELECT * FROM "orders"'
+    )
+  })
+  expect_edges(through_star, c("ORDERS.ID -> id", "ORDERS.AMOUNT -> amount"))
+  expect_edges(beside_star, c(
+    "ORDERS.ID -> ID",
+    "ORDERS.AMOUNT -> AMOUNT",
+    "ORDERS.AMOUNT -> amount"
+  ))
+  expect_edges(joined, c("ORDERS.ID -> id", "CUSTOMERS.NAME -> name"))
+  expect_edges(reused, c("ORDERS.AMOUNT -> amount", "ORDERS.AMOUNT -> double"))
+  expect_edges(same_name, c("ORDERS.ID -> ID", "ORDERS.AMOUNT -> AMOUNT"))
+
+  # The other way round, AVAL needs its quotes, and then so does USUBJID
+  expect_edges(
+    extract_lineage(
+      'SELECT *, "AVAL" AS aval FROM adlb ORDER BY aval',
+      dialect = "postgres",
+      schema = list(adlb = c("USUBJID", "AVAL"))
+    ),
+    c("adlb.USUBJID -> USUBJID", "adlb.AVAL -> AVAL", "adlb.AVAL -> aval")
+  )
+})
+
+test_that("bare names are reported in the case their dialect folds them to", {
+  skip_if_no_sqlglot()
+
+  folded <- function(dialect) {
+    extract_lineage(
+      "SELECT *, Amount * 2 AS Double FROM Orders WHERE Id > 1",
+      dialect = dialect,
+      schema = list(Orders = c("Id", "Amount"))
+    )
+  }
+  for (dialect in c("duckdb", "postgres", "tsql")) {
+    expect_edges(folded(dialect), c(
+      "orders.id -> id",
+      "orders.amount -> amount",
+      "orders.amount -> double"
+    ))
+  }
+  for (dialect in c("snowflake", "oracle")) {
+    expect_edges(folded(dialect), c(
+      "ORDERS.ID -> ID",
+      "ORDERS.AMOUNT -> AMOUNT",
+      "ORDERS.AMOUNT -> DOUBLE"
+    ))
+  }
+})
+
+test_that("expressions read as the query is written", {
+  skip_if_no_sqlglot()
+
+  expressions <- function(sql, dialect) {
+    edges <- lineage_edges(extract_lineage(sql, dialect = dialect))
+    stats::setNames(edges$expression, edges$target_column)
+  }
+  bare <- "WITH t AS (SELECT Aval * 2 AS Dbl FROM adlb)
+           SELECT Dbl, Dbl + 1 AS Next FROM t"
+  expect_identical(
+    expressions(bare, "duckdb"),
+    c(dbl = "Aval * 2", "next" = "Dbl + 1")
+  )
+  expect_identical(
+    expressions(bare, "snowflake"),
+    c(DBL = "Aval * 2", NEXT = "Dbl + 1")
+  )
+  quoted <- 'WITH t AS (SELECT "aval" * 2 AS "dbl" FROM adlb)
+             SELECT "dbl", "dbl" + 1 AS "next" FROM t'
+  expect_identical(
+    expressions(quoted, "snowflake"),
+    c(dbl = '"aval" * 2', "next" = '"dbl" + 1')
+  )
+})
+
 test_that("include_indirect traces WHERE, JOIN ON, and GROUP BY columns", {
   skip_if_no_sqlglot()
 

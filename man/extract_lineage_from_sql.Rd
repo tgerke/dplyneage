@@ -8,7 +8,8 @@ extract_lineage_from_sql(
   sql,
   dialect = "duckdb",
   schema = NULL,
-  include_indirect = FALSE
+  include_indirect = FALSE,
+  exact_names = FALSE
 )
 }
 \arguments{
@@ -19,6 +20,10 @@ extract_lineage_from_sql(
 \item{schema}{Optional named list mapping table names to column vectors}
 
 \item{include_indirect}{Also collect filter/join/group/sort columns?}
+
+\item{exact_names}{Take a name in \code{schema} as it stands when the query
+does not show whether it needs quotes? Otherwise it is folded the way
+the database folds bare names.}
 }
 \value{
 List containing tables, columns, sql, and dialect

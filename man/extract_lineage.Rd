@@ -47,8 +47,9 @@ metadata but changes nothing about the analysis.}
 \item{schema}{Optional table schema used by the sqlglot engine to
 attribute unqualified columns to the right table and to expand
 \verb{SELECT *}: a named list mapping table names to character vectors
-of column names, e.g. \code{list(orders = c("order_id", "amount"))}. A
-typed form also works, mapping column names to type strings
+of column names, e.g. \code{list(orders = c("order_id", "amount"))}.
+Spell the names as the query does. A typed form also works, mapping
+column names to type strings
 (\code{list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))});
 the types then show as column tooltips, the same way a harvested
 database schema's do. Mainly relevant for SQL strings: the R

@@ -45,6 +45,17 @@ filed as tiered issues on GitHub.
   argument still wins, and a real connection still supplies column names
   and types.
 
+* The sqlglot engine compares names the way each database does. On
+  Postgres, Snowflake, and Oracle, `"Amount"` in quotes is a different
+  column from `Amount`, and a quoted name could lose its edges. This hit
+  raw SQL and dbplyr tables alike. On databases that ignore case, such as
+  duckdb, SQLite, and SQL Server, dbplyr tables now keep the case of
+  their names. `ADLB.AVAL` used to come out as `adlb.aval`, without its
+  column type and comment, and a pipeline did not connect when only some
+  of its models went through sqlglot. Raw SQL still reports unquoted
+  names in the case the database folds them to. Expressions on edges now
+  spell names as the query does.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and

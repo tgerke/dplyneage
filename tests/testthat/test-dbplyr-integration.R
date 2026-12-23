@@ -661,6 +661,195 @@ test_that("the sqlglot fallback keeps a simulated table's other columns", {
   ))
 })
 
+# --- letter case ------------------------------------------------------
+
+test_that("the engines agree whatever case names are in", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # postgres folds bare names to lower case, snowflake and oracle to upper;
+  # case always matters to mysql and never to the last two
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    snowflake = dbplyr::simulate_snowflake(),
+    oracle = dbplyr::simulate_oracle(),
+    mysql = dbplyr::simulate_mysql(),
+    mssql = dbplyr::simulate_mssql(),
+    sqlite = dbplyr::simulate_sqlite()
+  )
+  cases <- list(lower = tolower, upper = toupper, mixed = tools::toTitleCase)
+
+  for (backend in names(backends)) {
+    for (case in names(cases)) {
+      as_case <- cases[[case]]
+      sim <- function(table, columns) {
+        dbplyr::tbl_lazy(
+          stats::setNames(data.frame(1, 2), as_case(columns)),
+          con = backends[[backend]], name = as_case(table)
+        )
+      }
+      amount <- as.name(as_case("amount"))
+      query <- sim("orders", c("id", "amount")) |>
+        dplyr::filter(!!amount > 1) |>
+        dplyr::mutate(!!as_case("double") := !!amount * 2) |>
+        dplyr::left_join(sim("customers", c("id", "age")), by = as_case("id"))
+      expect_engines_agree(query, paste(backend, case), include_indirect = TRUE)
+    }
+  }
+})
+
+test_that("upper-case tables keep their names, types, and comments", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbExecute(con, "COMMENT ON COLUMN ADLB.AVAL IS 'Analysis value'")
+
+  lineage <- dplyr::tbl(con, "ADLB") |>
+    dplyr::mutate(DOUBLE = AVAL * 2) |>
+    dplyr::filter(DOUBLE > 1) |>
+    extract_lineage(engine = "sqlglot")
+
+  expect_edges(lineage, c(
+    "ADLB.USUBJID -> USUBJID",
+    "ADLB.AVAL -> AVAL",
+    "ADLB.AVAL -> DOUBLE"
+  ))
+  edges <- lineage_edges(lineage)
+  expect_match(edges$expression[edges$target_column == "DOUBLE"], "AVAL")
+  adlb <- Filter(function(n) n$id == "ADLB", lineage$nodes)[[1]]
+  expect_identical(adlb$data$columnTypes$AVAL, "numeric")
+  expect_identical(adlb$data$columnLabels, list(AVAL = "Analysis value"))
+})
+
+test_that("names that differ only in case stay apart", {
+  skip_if_no_db_stack()
+  skip_if_no_r_engine()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbWriteTable(con, "adsl", data.frame(usubjid = "a", AGE = 65))
+  adlb <- dplyr::tbl(con, "ADLB")
+
+  adlb |>
+    dplyr::left_join(dplyr::tbl(con, "adsl"), by = c(USUBJID = "usubjid")) |>
+    expect_engines_agree("join", include_indirect = TRUE)
+  adlb |>
+    dplyr::mutate(DOUBLE = AVAL * 2) |>
+    dplyr::rename_with(tolower) |>
+    dplyr::filter(double > 1) |>
+    expect_engines_agree("rename_with", include_indirect = TRUE)
+})
+
+test_that("a name keeps its spelling when another differs only in case", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    snowflake = dbplyr::simulate_snowflake()
+  )
+  for (backend in names(backends)) {
+    sim <- function(table, columns) {
+      dbplyr::tbl_lazy(
+        stats::setNames(data.frame(1, 2), columns),
+        con = backends[[backend]], name = table
+      )
+    }
+    upper <- sim("ADLB", c("USUBJID", "AVAL"))
+    lower <- sim("vs", c("usubjid", "aval"))
+    queries <- list(
+      upper_first = dplyr::left_join(upper, lower, by = c(USUBJID = "usubjid")),
+      lower_first = dplyr::left_join(lower, upper, by = c(usubjid = "USUBJID")),
+      no_names_mentioned = dplyr::cross_join(upper, lower),
+      lower_added = dplyr::mutate(upper, aval = 1),
+      upper_added = dplyr::mutate(lower, AVAL = 1),
+      one_table = sim("vs", c("AVAL", "aval")) |>
+        dplyr::mutate(double = aval * 2) |>
+        dplyr::filter(double > 1)
+    )
+    for (query in names(queries)) {
+      expect_engines_agree(
+        queries[[query]], paste(backend, query),
+        include_indirect = TRUE
+      )
+    }
+  }
+})
+
+test_that("raw SQL finds a column spelled in another case", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+
+  fragment <- dplyr::tbl(con, "ADLB") |>
+    dplyr::transmute(DOUBLE = dbplyr::sql("aval * 2"))
+  expect_edges(
+    extract_lineage(fragment, engine = "sqlglot"),
+    "ADLB.AVAL -> DOUBLE"
+  )
+
+  whole_query <- dplyr::tbl(con, dbplyr::sql("SELECT aval FROM ADLB")) |>
+    dplyr::mutate(DOUBLE = AVAL * 2)
+  expect_edges(
+    extract_lineage(whole_query, engine = "sqlglot"),
+    c("ADLB.AVAL -> AVAL", "ADLB.AVAL -> DOUBLE")
+  )
+
+  # A bare name means the upper-case column on snowflake, and only there
+  bare <- dbplyr::tbl_lazy(
+    data.frame(ID = 1, AMOUNT = 2),
+    con = dbplyr::simulate_snowflake(), name = "ORDERS"
+  ) |>
+    dplyr::transmute(DOUBLE = dbplyr::sql("amount * 2"))
+  expect_edges(
+    extract_lineage(bare, engine = "sqlglot"),
+    "ORDERS.AMOUNT -> DOUBLE"
+  )
+})
+
+test_that("a schema argument may spell a table's bare names in any case", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  lineage <- dbplyr::tbl_lazy(
+    data.frame(ID = 1, AMOUNT = 2),
+    con = dbplyr::simulate_snowflake(), name = "ORDERS"
+  ) |>
+    dplyr::filter(AMOUNT > 1) |>
+    extract_lineage(
+      engine = "sqlglot",
+      schema = list(orders = c("id", "amount", "status"))
+    )
+  expect_edges(lineage, c(
+    "ORDERS.ID -> ID",
+    "ORDERS.AMOUNT -> AMOUNT",
+    "ORDERS.STATUS -> STATUS"
+  ))
+})
+
+test_that("upper-case models connect when they need different engines", {
+  skip_if_no_db_stack()
+  skip_if_no_r_engine()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbWriteTable(con, "SILVER", data.frame(USUBJID = "a", DOUBLE = 2))
+
+  # Only the first model has raw SQL, so only it goes to sqlglot
+  expect_no_warning(
+    suppressMessages(lineage <- extract_lineage(list(
+      SILVER = dplyr::tbl(con, "ADLB") |>
+        dplyr::transmute(USUBJID, DOUBLE = dbplyr::sql("AVAL * 2")),
+      GOLD = dplyr::tbl(con, "SILVER") |>
+        dplyr::transmute(HIGH = DOUBLE > 1)
+    )))
+  )
+  expect_edges(lineage, c(
+    "ADLB.USUBJID -> USUBJID",
+    "ADLB.AVAL -> DOUBLE",
+    "SILVER.DOUBLE -> HIGH"
+  ))
+  expect_identical(node_columns(lineage, "SILVER"), c("DOUBLE", "USUBJID"))
+})
+
 # --- mutate family ----------------------------------------------------
 
 test_that("the sqlglot engine matches the mutate-family expectations", {

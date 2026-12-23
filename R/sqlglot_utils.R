@@ -100,8 +100,9 @@
 #' @param schema Optional table schema used by the sqlglot engine to
 #'   attribute unqualified columns to the right table and to expand
 #'   `SELECT *`: a named list mapping table names to character vectors
-#'   of column names, e.g. `list(orders = c("order_id", "amount"))`. A
-#'   typed form also works, mapping column names to type strings
+#'   of column names, e.g. `list(orders = c("order_id", "amount"))`.
+#'   Spell the names as the query does. A typed form also works, mapping
+#'   column names to type strings
 #'   (`list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))`);
 #'   the types then show as column tooltips, the same way a harvested
 #'   database schema's do. Mainly relevant for SQL strings: the R
@@ -335,6 +336,7 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
   known <- list()
   if (is_lazy) {
     known <- base_table_columns(sql, con)
+    outputs <- colnames(sql)
     sql <- get_sql_from_dplyr(sql)
   }
 
@@ -355,12 +357,58 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
     schema <- harvest_schema(con, sql, dialect, known)
   }
 
-  # Extract lineage using sqlglot
+  # Extract lineage using sqlglot. dbplyr tables know their exact names; in
+  # a schema for raw SQL, letter case may not mean anything
+  lineage_data <- extract_lineage_from_sql(
+    sql, dialect, schema, include_indirect,
+    exact_names = is_lazy
+  )
+  if (is_lazy) {
+    lineage_data <- restore_name_case(
+      lineage_data, outputs,
+      c(known, lapply(schema, function(cols) names(cols) %||% cols))
+    )
+  }
   finalize_lineage_data(
-    extract_lineage_from_sql(sql, dialect, schema, include_indirect),
+    lineage_data,
     labels = labels, schema = schema, con = con,
     dialect = dialect, namespace = namespace
   )
+}
+
+#' Give names back the case dbplyr knows them in
+#'
+#' sqlglot compares names the way the database does, and on duckdb, SQLite,
+#' and SQL Server that means lower-casing them all. Types, labels, and the
+#' other models of a pipeline are matched by exact name, so `adlb.aval`
+#' has to become `ADLB.AVAL` again.
+#'
+#' @param outputs The query's output columns
+#' @param columns Column names of the base tables: a list of character
+#'   vectors named by table
+#' @noRd
+restore_name_case <- function(lineage_data, outputs, columns) {
+  restore <- function(name, known) {
+    if (name %in% known) {
+      return(name)
+    }
+    c(known[tolower(known) == tolower(name)], name)[[1]]
+  }
+  restore_source <- function(s) {
+    s$table <- restore(s$table, names(columns))
+    s$column_name <- restore(
+      s$column_name,
+      unlist(columns[names(columns) == s$table], use.names = FALSE)
+    )
+    s
+  }
+  lineage_data$columns <- lapply(lineage_data$columns, function(col) {
+    col$output_name <- restore(col$output_name, outputs)
+    col$sources <- lapply(col$sources, restore_source)
+    col
+  })
+  lineage_data$indirect <- lapply(lineage_data$indirect, restore_source)
+  lineage_data
 }
 
 #' Attach namespace, schema types, and merged labels to engine output
@@ -816,14 +864,19 @@ harvest_all_column_labels <- function(con, tables, dialect) {
 #' @param dialect SQL dialect
 #' @param schema Optional named list mapping table names to column vectors
 #' @param include_indirect Also collect filter/join/group/sort columns?
+#' @param exact_names Take a name in `schema` as it stands when the query
+#'   does not show whether it needs quotes? Otherwise it is folded the way
+#'   the database folds bare names.
 #' @return List containing tables, columns, sql, and dialect
 #' @keywords internal
 extract_lineage_from_sql <- function(sql, dialect = "duckdb", schema = NULL,
-                                     include_indirect = FALSE) {
+                                     include_indirect = FALSE,
+                                     exact_names = FALSE) {
   result <- tryCatch(
     lineage_module()$extract_lineage(
       sql,
-      dialect = dialect, schema = schema, include_indirect = include_indirect
+      dialect = dialect, schema = schema, include_indirect = include_indirect,
+      exact_names = exact_names
     ),
     error = function(e) {
       stop(
