@@ -153,7 +153,9 @@ const TableNode = ({ data, isConnectable, id }) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 e.stopPropagation();
-                fold.onToggle();
+                if (!e.repeat) {
+                  fold.onToggle();
+                }
               }
             }}
           >

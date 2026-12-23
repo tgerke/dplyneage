@@ -920,6 +920,14 @@ function renderReactFlow(el, x, width, height, state) {
         var growth = SVG_ROW_H * folds[nodeId].length * (next[nodeId] ? 1 : -1);
         setOpened(next);
         setEdges(flowEdges(displayWith(next)));
+        // A row or an edge under the pointer may be gone now, and then
+        // nothing reports that the pointer has left it
+        setEdgeTip(null);
+        setHoveredHandle(function(hovered) {
+          var gone = hovered && hovered.nodeId === nodeId &&
+            folds[nodeId].indexOf(hovered.handleId) !== -1;
+          return gone ? null : hovered;
+        });
         setNodes(function(nds) {
           var table = nds.find(function(n) { return n.id === nodeId; });
           return nds.map(function(n) {

@@ -4,6 +4,11 @@ click_fold <- function(page, node) {
   mouse_click(page, js(page, sprintf("__t.center(__t.foldRow(%s))", q(node))))
 }
 
+# Edges follow a fold a frame or two later, once the new rows are measured
+wait_for_edges <- function(page) {
+  wait_stable(page, "__t.all('.react-flow__edge-path').map(function(p) { return p.getAttribute('d'); }).join()")
+}
+
 fold_text <- function(node) sprintf("__t.foldRow(%s).innerText", q(node))
 
 test_that("a long table opens with its unchanged columns in one row", {
@@ -69,7 +74,7 @@ test_that("a click opens a fold in place and pushes the tables below it down", {
   expect_identical(js(page, viewport), view)
 
   # output is still folded, so the three opened columns meet at its fold row
-  wait_stable(page, "__t.all('.react-flow__edge-path').map(function(p) { return p.getAttribute('d'); }).join()")
+  wait_for_edges(page)
   expect_edges_on_handles(page, folds["output"])
 
   click_fold(page, "dm")
@@ -78,7 +83,7 @@ test_that("a click opens a fold in place and pushes the tables below it down", {
     js(page, "['dm', 'ex', 'output'].map(function(id) { return __t.position(id).y; })"),
     before
   )
-  wait_stable(page, "__t.all('.react-flow__edge-path').map(function(p) { return p.getAttribute('d'); }).join()")
+  wait_for_edges(page)
   expect_edges_on_handles(page)
   expect_identical(page$problems$seen, character())
 })
@@ -94,6 +99,49 @@ test_that("a fold opens from the keyboard", {
 
   press_key(page, " ")
   expect_eventually(page, "__t.foldRow('dm').getAttribute('aria-expanded') === 'false'")
+})
+
+test_that("holding a key down opens a fold once", {
+  page <- local_widget_page(folding_widget(), folded = folds)
+  js(page, "window.__flips = 0;
+    new MutationObserver(function(records) { window.__flips += records.length; })
+      .observe(__t.foldRow('dm'), { attributes: true, attributeFilter: ['aria-expanded'] });
+    __t.foldRow('dm').focus(); true")
+  for (i in 1:5) {
+    page$b$Input$dispatchKeyEvent(
+      type = "keyDown", key = " ", code = "Space", windowsVirtualKeyCode = 32, autoRepeat = i > 1
+    )
+  }
+  expect_eventually(page, "__t.rows('dm').length === 7")
+  Sys.sleep(0.2)
+  expect_equal(js(page, "window.__flips"), 1)
+})
+
+# A click leaves the focus on the fold row, so the keyboard can close it while
+# the pointer is on something that goes away with it
+test_that("closing a fold lets go of a row or an edge under the pointer", {
+  page <- local_widget_page(folding_widget(), folded = folds)
+  click_fold(page, "dm")
+  expect_eventually(page, "__t.rows('dm').length === 7")
+  other <- sprintf("__t.path(%s).style.opacity", q(edge_id(page$x, "dm", "arm")))
+
+  hover_column(page, "dm", "site")
+  expect_eventually(page, paste(other, "=== '0.3'"))
+  press_key(page, "Enter")
+  expect_eventually(page, "__t.rows('dm').length === 4")
+  mouse_move(page, pane_corner(page))
+  expect_eventually(page, paste(other, "=== ''"))
+
+  press_key(page, "Enter")
+  expect_eventually(page, "__t.rows('dm').length === 7")
+  race <- q(edge_id(page$x, "dm", "race"))
+  wait_for_edges(page)
+  mouse_move(page, js(page, sprintf("__t.pointOn(%s, 0.04)", race)))
+  expect_eventually(page, "/race/.test(__t.hoverCard())")
+  press_key(page, "Enter")
+  expect_eventually(page, "__t.rows('dm').length === 4")
+  mouse_move(page, pane_corner(page))
+  expect_eventually(page, "__t.hoverCard() === null")
 })
 
 # A plain JavaScript object already has a constructor, so a lookup by table
