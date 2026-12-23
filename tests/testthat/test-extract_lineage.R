@@ -841,3 +841,168 @@ test_that("an unnested column's alias resolves when a schema is supplied", {
   )
   expect_edges(lineage, "posts.id -> id")
 })
+
+# Named windows --------------------------------------------------------
+#
+# sqlglot keeps `OVER w` as a bare name, apart from the WINDOW clause that
+# says what w is. The Python module fills the definition in; see
+# _fill_named_windows()
+
+test_that("a named window traces like the same window written inline", {
+  skip_if_no_sqlglot()
+
+  queries <- c(
+    inline = "
+      SELECT b, SUM(a) OVER (PARTITION BY g ORDER BY id) AS s FROM df",
+    named = "
+      SELECT b, SUM(a) OVER w AS s FROM df
+      WINDOW w AS (PARTITION BY g ORDER BY id)",
+    extended_in_over = "
+      SELECT b, SUM(a) OVER (w ORDER BY id) AS s FROM df
+      WINDOW w AS (PARTITION BY g)",
+    extended_by_window = "
+      SELECT b, SUM(a) OVER v AS s FROM df
+      WINDOW w AS (PARTITION BY g), v AS (w ORDER BY id)",
+    extended_before_defined = "
+      SELECT b, SUM(a) OVER v AS s FROM df
+      WINDOW v AS (w ORDER BY id), w AS (PARTITION BY g)",
+    quoted = '
+      SELECT b, SUM(a) OVER "by g" AS s FROM df
+      WINDOW "by g" AS (PARTITION BY g ORDER BY id)',
+    other_case = "
+      SELECT b, SUM(a) OVER By_g AS s FROM df
+      WINDOW by_G AS (PARTITION BY g ORDER BY id)"
+  )
+  for (nm in names(queries)) {
+    for (schema in list(NULL, list(df = c("id", "g", "a", "b")))) {
+      lineage <- extract_lineage(
+        queries[[nm]],
+        schema = schema, include_indirect = TRUE
+      )
+      expect_identical(edge_kind_set(lineage), c(
+        "df.a -> s [aggregation]",
+        "df.b -> b [identity]",
+        "df.g -> s [aggregation]",
+        "df.id -> b [sort]",
+        "df.id -> s [aggregation]"
+      ), label = nm)
+    }
+  }
+})
+
+test_that("the frame of a named window counts too", {
+  skip_if_no_sqlglot()
+
+  # duckdb takes a column as a frame bound
+  lineage <- extract_lineage("
+    SELECT SUM(a) OVER w AS s FROM df
+    WINDOW w AS (ORDER BY id ROWS BETWEEN n PRECEDING AND CURRENT ROW)
+  ")
+  expect_edges(lineage, c("df.a -> s", "df.id -> s", "df.n -> s"))
+})
+
+test_that("windows defined in terms of each other do not hang", {
+  skip_if_no_sqlglot()
+
+  # No database accepts this query
+  lineage <- extract_lineage("
+    SELECT SUM(a) OVER w AS s FROM df
+    WINDOW w AS (v ORDER BY id), v AS (w PARTITION BY g)
+  ")
+  expect_edges(lineage, c("df.a -> s", "df.g -> s", "df.id -> s"))
+})
+
+test_that("a WINDOW clause covers only the query it belongs to", {
+  skip_if_no_sqlglot()
+
+  # dbplyr calls the first window win1 in every nested query
+  inner <- "SELECT b, SUM(a) OVER win1 AS s FROM df
+            WINDOW win1 AS (PARTITION BY g)"
+  outer <- "SELECT s, MAX(s) OVER win1 AS m FROM q
+            WINDOW win1 AS (ORDER BY b)"
+  queries <- c(
+    cte = paste("WITH q AS (", inner, ")", outer),
+    subquery = sub("FROM q", paste("FROM (", inner, ") AS q"), outer)
+  )
+  for (nm in names(queries)) {
+    lineage <- extract_lineage(queries[[nm]])
+    expect_identical(edge_set(lineage), c(
+      "df.a -> m", "df.a -> s", "df.b -> m", "df.g -> m", "df.g -> s"
+    ), label = nm)
+  }
+})
+
+test_that("a window definition can hold a query that names its own windows", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT SUM(a) OVER w AS s FROM df
+    WINDOW w AS (ORDER BY (
+      SELECT MAX(r) FROM (
+        SELECT RANK() OVER v AS r FROM other WINDOW v AS (PARTITION BY k)
+      ) AS q
+    ))
+  ")
+  expect_edges(lineage, c("df.a -> s", "other.k -> s"))
+})
+
+test_that("a named window's names resolve like those in the select list", {
+  skip_if_no_sqlglot()
+
+  # y is the alias, in the window and in the filter; t has no such column
+  lineage <- extract_lineage("
+    SELECT a + 1 AS y, SUM(b) OVER w AS s FROM t WHERE y > 1
+    WINDOW w AS (ORDER BY y)
+  ", include_indirect = TRUE)
+  expect_edges(lineage, c("t.a -> y", "t.a -> s", "t.b -> s"))
+  expect_identical(node_columns(lineage, "t"), c("a", "b"))
+})
+
+test_that("a named window counts toward the kind of its column", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT g, ROW_NUMBER() OVER w AS place FROM df GROUP BY g
+    WINDOW w AS (ORDER BY SUM(a) DESC)
+  ")
+  expect_identical(edge_kind_set(lineage), c(
+    "df.a -> place [aggregation]",
+    "df.g -> g [identity]"
+  ))
+})
+
+test_that("a window that no function uses adds no sort edges", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT b, SUM(a) OVER w AS s FROM df
+    WINDOW w AS (PARTITION BY g), spare AS (ORDER BY id)
+  ", include_indirect = TRUE)
+  expect_edges(lineage, c("df.b -> b", "df.a -> s", "df.g -> s"))
+})
+
+test_that("edge labels keep the name of a window", {
+  skip_if_no_sqlglot()
+
+  queries <- c(
+    "SUM(a) OVER w" = "
+      SELECT SUM(a) OVER w AS s FROM df
+      WINDOW w AS (PARTITION BY g ORDER BY id)",
+    "SUM(a) OVER (w ORDER BY id)" = "
+      SELECT s FROM (
+        SELECT SUM(a) OVER (w ORDER BY id) AS s FROM df
+        WINDOW w AS (PARTITION BY g)
+      ) AS q"
+  )
+  # A subquery in the select list has its WINDOW clause in the label
+  subquery <- paste(
+    "(SELECT MAX(s) FROM (SELECT SUM(a) OVER w AS s FROM df",
+    "WINDOW w AS (PARTITION BY g ORDER BY id)) AS q)"
+  )
+  queries[[subquery]] <- paste("SELECT", subquery, "AS m")
+  for (label in names(queries)) {
+    edges <- lineage_edges(extract_lineage(queries[[label]]))
+    expect_setequal(edges$source_column, c("a", "g", "id"))
+    expect_identical(unique(edges$expression), label)
+  }
+})

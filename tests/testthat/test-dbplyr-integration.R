@@ -882,3 +882,66 @@ test_that("the sqlglot engine matches the mutate-family expectations", {
     }
   )
 })
+
+# --- shared windows ---------------------------------------------------
+
+# Postgres, MySQL, SQLite, and Spark get `OVER win1` and a WINDOW clause
+# from dbplyr when two expressions share a window. duckdb does not
+
+test_that("the engines agree on windows that dbplyr names", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+  testthat::skip_if_not_installed("RSQLite")
+  testthat::skip_if_not_installed("withr")
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  withr::defer(DBI::dbDisconnect(con))
+  DBI::dbWriteTable(con, "df", mutate_df())
+  simulated <- function(con) {
+    dbplyr::tbl_lazy(mutate_df(), con = con, name = "df")
+  }
+  tables <- list(
+    sqlite = dplyr::tbl(con, "df"),
+    postgres = simulated(dbplyr::simulate_postgres()),
+    mysql = simulated(dbplyr::simulate_mysql()),
+    spark = simulated(dbplyr::simulate_spark_sql())
+  )
+  for (nm in names(tables)) {
+    shared <- tables[[nm]] |>
+      dplyr::group_by(g) |>
+      dplyr::mutate(
+        sa = sum(a, na.rm = TRUE),
+        sb = sum(b, na.rm = TRUE)
+      )
+    expect_match(
+      as.character(dbplyr::sql_render(shared)), "WINDOW",
+      fixed = TRUE, label = nm
+    )
+    # The outer query has a win1 of its own
+    nested <- shared |>
+      dplyr::group_by(c) |>
+      dplyr::mutate(
+        ma = max(sa, na.rm = TRUE),
+        mb = max(sb, na.rm = TRUE)
+      )
+    for (ii in c(FALSE, TRUE)) {
+      expect_engines_agree(shared, paste(nm, "shared"), include_indirect = ii)
+      expect_engines_agree(nested, paste(nm, "nested"), include_indirect = ii)
+    }
+  }
+})
+
+test_that("the mutate family traces on a backend that names shared windows", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  run_mutate_shapes(
+    engine = "sqlglot",
+    input = function(df) {
+      dbplyr::tbl_lazy(df, con = dbplyr::simulate_postgres(), name = "df")
+    },
+    extract = function(x, ii) {
+      extract_lineage(x, engine = "sqlglot", include_indirect = ii)
+    }
+  )
+})
