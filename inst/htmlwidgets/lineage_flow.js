@@ -1399,9 +1399,17 @@ function renderReactFlow(el, x, width, height, state) {
         }
 
         var inCone = {};
+        // R puts a column's label on one of the lines into it, so a label
+        // stays lit while any of them does
+        var litRows = {};
         if (coneInfo) {
           Object.keys(coneInfo.edgeIds).forEach(function(id) {
             inCone[display.drawnAs[id]] = true;
+          });
+          themedEdges.forEach(function(edge) {
+            if (inCone[edge.id]) {
+              litRows[edge.target + '\u0000' + edge.targetHandle] = true;
+            }
           });
         }
         var hovered = {};
@@ -1421,7 +1429,10 @@ function renderReactFlow(el, x, width, height, state) {
           if (coneInfo && !inCone[edge.id]) {
             return Object.assign({}, edge, {
               animated: false,
-              style: Object.assign({}, edge.style, { opacity: 0.15 })
+              style: Object.assign({}, edge.style, { opacity: 0.15 }),
+              labelStyle: litRows[edge.target + '\u0000' + edge.targetHandle]
+                ? edge.labelStyle
+                : Object.assign({}, edge.labelStyle, { opacity: 0.35 })
             });
           }
 

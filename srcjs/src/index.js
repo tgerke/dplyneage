@@ -292,6 +292,7 @@ const LineageEdge = (props) => {
               fontSize: labelStyle.fontSize || 11,
               fontWeight: labelStyle.fontWeight || 500,
               color: labelStyle.fill || '#64748b',
+              opacity: labelStyle.opacity,
               textShadow: shadow
             }}
           >

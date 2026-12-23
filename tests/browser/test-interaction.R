@@ -34,6 +34,49 @@ test_that("clicking a column isolates its cone", {
   }
 })
 
+# The opacity a label is drawn with, "" at full strength
+label_opacity <- function(page, text) {
+  js(page, sprintf("__t.all('.react-flow__edgelabel-renderer > div').find(function(div) {
+    return div.innerText === %s;
+  }).style.opacity", q(text)))
+}
+
+test_that("a trace dims the labels of the lines it dims", {
+  page <- local_widget_page(lineage_example())
+
+  click_column(page, "orders", "order_date")
+  expect_eventually(page, "__t.card('customers').style.opacity === '0.3'")
+  expect_identical(label_opacity(page, "MIN()"), "")
+  expect_identical(label_opacity(page, "SUM()"), "0.35")
+
+  press_escape(page)
+  expect_cone_released(page)
+  expect_identical(label_opacity(page, "SUM()"), "")
+})
+
+test_that("a label stays lit while any line into its column does", {
+  # R puts the label of `margin` on the line from price, not the one from cost
+  page <- local_widget_page(growing_widget())
+  dimmed <- function(id) sprintf("__t.path(%s).style.opacity === '0.15'", q(id))
+  from_price <- Filter(function(e) identical(e$label, "price - cost"), page$x$edges)
+  expect_identical(from_price[[1]]$sourceHandle, "price")
+
+  click_column(page, "orders", "cost")
+  expect_eventually(page, dimmed(from_price[[1]]$id))
+  expect_identical(label_opacity(page, "price - cost"), "")
+  expect_identical(label_opacity(page, "qty * price"), "0.35")
+})
+
+test_that("a label dims with its line when a trace reaches the column another way", {
+  # The filter on region reaches `doubled`, but not through amount * 2
+  page <- local_widget_page(rich_widget())
+
+  click_column(page, "orders", "region")
+  expect_eventually(page, sprintf("__t.path(%s).style.opacity === '0.15'", q(edge_id(page$x, "orders", "amount")[[1]])))
+  expect_identical(js(page, "__t.row('output', 'doubled').style.opacity"), "1")
+  expect_identical(label_opacity(page, "amount * 2"), "0.35")
+})
+
 test_that("a trace and a hover light the one edge drawn for an indirect source", {
   page <- local_widget_page(indirect_widget())
   drawn <- edge_id(page$x, "orders", "region")[[1]]

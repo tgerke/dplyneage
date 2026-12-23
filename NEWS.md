@@ -199,8 +199,8 @@ filed as tiered issues on GitHub.
 * Clicking a column in a `lineage_flow()` diagram now isolates its
   trace cone, the interaction dbt Catalog and SQLMesh converge on: the
   column's transitive upstream and downstream subgraph keeps its full
-  styling while every other table, column, and edge dims. Clicking the
-  column again, clicking the background, or pressing Escape releases
+  styling while every other table, column, edge, and label dims. Clicking
+  the column again, clicking the background, or pressing Escape releases
   the cone. Hover highlighting still works inside a cone and never
   resurrects an edge outside it. (#10)
 
