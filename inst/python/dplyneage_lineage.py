@@ -71,6 +71,27 @@ def _branch_scopes(scope):
     return scope.union_scopes
 
 
+def _is_lateral_query(source):
+    """LATERAL (SELECT ...) or CROSS APPLY (SELECT ...), not a function."""
+    return isinstance(source, exp.Lateral) and isinstance(source.this, exp.Subquery)
+
+
+def _inner_name(query, inner, name):
+    """What `inner` calls column `name` of the query or alias around it.
+    `LATERAL (...) AS l(name)` and the branches of a set operation go by
+    position, except in UNION BY NAME."""
+    names = query.alias_column_names or query.named_selects
+    inner_names = inner.named_selects
+    if (
+        name not in names
+        or "*" in inner_names
+        or len(inner_names) != len(names)
+        or query.args.get("by_name")
+    ):
+        return name
+    return inner_names[names.index(name)]
+
+
 def _known_columns(source, schema):
     """Column names a FROM/JOIN source offers, or None if any are unknown."""
     if isinstance(source, exp.Table):
@@ -86,7 +107,7 @@ def _known_columns(source, schema):
     if branches:
         return _known_columns(branches[0], schema)
     query = source.expression
-    if isinstance(query, exp.Lateral) and isinstance(query.this, exp.Subquery):
+    if _is_lateral_query(query):
         query = query.this
     # An UNNEST() without declared columns names its one column by its alias
     names = set(query.named_selects) or {query.alias}
@@ -131,6 +152,14 @@ def _column_owner(name, levels):
     return None, False
 
 
+def _read_source(scope, col):
+    """The table or scope a qualified column reads: one of its own query's
+    sources or, in a correlated subquery, one of an enclosing query's."""
+    while scope.parent and col.table not in scope.sources:
+        scope = scope.parent
+    return scope.sources.get(col.table)
+
+
 def _own_columns(node, select):
     """Columns under `node` that belong to `select`, not to a subquery."""
     return [
@@ -143,7 +172,11 @@ def _bind_scope(scope, schema, dialect):
     """Attribute the bare column names of one scope; see _bind_names()."""
     select = scope.expression
     levels = _source_levels(scope, schema)
-    if all(columns is not None for level in levels for _, columns in level):
+    # sqlglot can resolve these itself, but does not know that the alias of
+    # an UNNEST() names a column
+    if all(columns is not None for level in levels for _, columns in level) and not any(
+        isinstance(udtf.expression, exp.Unnest) for udtf in scope.udtf_scopes
+    ):
         return
 
     visible = set()
@@ -255,6 +288,81 @@ def _bind_scope(scope, schema, dialect):
         bind(col, clause)
 
 
+def _columns_behind_star(scope, names, schema):
+    """The columns in `names` that a star in `scope` passes on, each
+    qualified by the source it comes from. Leaves out those that several
+    sources could own, and any star that sqlglot can expand itself."""
+    select = scope.expression
+    # udf(x).* spreads out the fields of one value instead
+    stars = [
+        item for item in select.selects
+        if item.is_star and isinstance(item, (exp.Star, exp.Column))
+    ]
+    # The branches of a set operation have to stay the same width
+    if (
+        len(stars) != 1
+        or scope.pivots
+        or isinstance(select.parent, exp.SetOperation)
+    ):
+        return []
+    table = stars[0].table if isinstance(stars[0], exp.Column) else None
+    covered = [
+        (alias, columns) for alias, columns in _source_levels(scope, schema)[0]
+        if not table or alias.name == table
+    ]
+    if all(columns is not None for _, columns in covered):
+        return []
+    # * REPLACE (x + 1 AS x) and * RENAME (x AS y) compute or name their own
+    taken = set(select.named_selects)
+    for key in ("replace", "rename"):
+        changed = stars[0].find(exp.Star).args.get(key) or []
+        taken.update(item.alias for item in changed)
+    passed = []
+    for name, identifier in names.items():
+        owner, _ = _column_owner(name, [covered])
+        if owner is not None and name not in taken:
+            passed.append(exp.column(identifier.copy(), table=owner.copy()))
+    return passed
+
+
+def _name_starred_columns(tree, schema):
+    """Write out, beside each `SELECT *`, the columns outer queries read
+    through it.
+
+    sqlglot expands a star only over a table whose columns it knows, and
+    lineage() loses a column behind two unexpanded stars. A star passes
+    columns on under their own names, so each one read from above belongs to
+    whichever source a bare name would. The star itself stays, since it may
+    stand for more than those columns.
+    """
+    read = {}
+
+    def note(source, identifier):
+        # t.$1 reads a column by position
+        if isinstance(source, Scope) and isinstance(identifier, exp.Identifier):
+            names = read.setdefault(id(source.expression), {})
+            names.setdefault(identifier.name, identifier)
+
+    # Queries come after the ones they read from, so start from the end
+    for scope in reversed(traverse_scope(tree)):
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        for column in _columns_behind_star(scope, read.get(id(select), {}), schema):
+            select.append("expressions", column)
+        for col in _own_columns(select, select):
+            # A column named like its table is a reference to the whole row
+            if col.name not in ("*", col.table):
+                note(_read_source(scope, col), col.this)
+        sources = scope.selected_sources
+        for join in select.args.get("joins") or []:
+            for key in join.args.get("using") or []:
+                note(sources.get(join.alias_or_name, (None, None))[1], key)
+                if len(sources) == 2:
+                    for _, source in sources.values():
+                        note(source, key)
+
+
 def _bind_names(parsed, schema, dialect):
     """Copy of `parsed` with the bare column names attributed in every scope
     that reads a table whose columns are unknown.
@@ -276,6 +384,7 @@ def _bind_names(parsed, schema, dialect):
     for scope in traverse_scope(tree):
         if isinstance(scope.expression, exp.Select):
             _bind_scope(scope, schema, dialect)
+    _name_starred_columns(tree, schema)
     return tree
 
 
@@ -308,22 +417,25 @@ def list_tables(sql, dialect="duckdb"):
 
 
 def _leaves(node):
-    if not node.downstream:
+    if not node.downstream or _is_lateral_query(node.source):
         yield node
+        return
     for child in node.downstream:
         yield from _leaves(child)
 
 
-def _node_sources(node, dialect):
+def _node_sources(node, name, qualified, dialect):
     """Collect the base-table source columns under a lineage node."""
-    sources = []
-    seen = set()
+    pairs = []
+    # lineage() goes no further than a star over another query, and gives a
+    # lateral subquery's columns every source its clauses mention
+    untraced = False
     for leaf in _leaves(node):
+        untraced = untraced or leaf.name == "*" or _is_lateral_query(leaf.source)
         # Leaves whose source is not a real table (e.g. literals, values
         # clauses) contribute no lineage edge.
         if not isinstance(leaf.source, exp.Table):
             continue
-        table = _table_name(leaf.source)
         # leaf.name renders the column as a SQL identifier, which keeps
         # dialect quoting ('orders."amount"') on dialects where sqlglot
         # won't normalize it away; parse rather than split on "."
@@ -331,11 +443,13 @@ def _node_sources(node, dialect):
             col = exp.to_column(leaf.name, dialect=dialect).name
         except SqlglotError:
             col = leaf.name.split(".")[-1]
-        key = (table, col)
-        if key not in seen:
-            seen.add(key)
-            sources.append({"table": table, "column_name": col})
-    return sources
+        pairs.append((_table_name(leaf.source), col))
+    if untraced:
+        root = traverse_scope(qualified)[-1]
+        pairs.extend(_scope_output_sources(root, name, set()))
+    return [
+        {"table": table, "column_name": col} for table, col in dict.fromkeys(pairs)
+    ]
 
 
 _KIND_RANK = {"identity": 0, "transformation": 1, "aggregation": 2}
@@ -371,6 +485,21 @@ def _select_info(expression, dialect):
 def _hop_expression(node):
     expr = node.expression
     return expr.this if isinstance(expr, exp.Alias) else expr
+
+
+def _lateral_item(node, dialect):
+    """What a lateral subquery computes for one of its columns, or None when
+    it passes one through. lineage() does not look inside them."""
+    if not _is_lateral_query(node.source):
+        return None
+    query = node.source.this
+    name = exp.to_column(node.name, dialect=dialect).name
+    name = _inner_name(node.source, query, name)
+    for item in query.selects:
+        if item.alias_or_name == name:
+            item = item.unalias()
+            return None if isinstance(item, (exp.Column, exp.Star)) else item
+    return None
 
 
 def _computes(node):
@@ -414,6 +543,9 @@ def _computed_kind(node, dialect):
     for child in node.downstream:
         if _computes(child):
             expr = _hop_expression(child)
+        else:
+            expr = _lateral_item(child, dialect)
+        if expr is not None:
             found = (_classify(expr), _unqualified_sql(expr, dialect))
         else:
             found = _computed_kind(child, dialect)
@@ -424,7 +556,7 @@ def _computed_kind(node, dialect):
 
 def _resolve_column(scope, col, seen):
     """Base-table (table, column) pairs behind one column reference."""
-    source = scope.sources.get(col.table)
+    source = _read_source(scope, col)
     if isinstance(source, exp.Table):
         return [(_table_name(source), col.name)]
     if isinstance(source, Scope):
@@ -434,24 +566,40 @@ def _resolve_column(scope, col, seen):
 
 def _scope_output_sources(scope, name, seen):
     """Base-table columns behind output column `name` of a derived table,
-    CTE, or set-operation scope, following nested scopes recursively."""
+    CTE, or set-operation scope, following nested scopes recursively. One
+    that arrives through a star sqlglot could not expand is reported as
+    column "*" of each table the star reads."""
     key = (id(scope), name)
     if key in seen:
         return []
     seen.add(key)
-    branches = _branch_scopes(scope)
-    if branches:
+    query = scope.expression
+    inner = [scope.sources[""]] if _is_lateral_query(query) else _branch_scopes(scope)
+    if inner:
         pairs = []
-        for branch in branches:
-            pairs.extend(_scope_output_sources(branch, name, seen))
+        for branch in inner:
+            inner_name = _inner_name(query, branch.expression, name)
+            pairs.extend(_scope_output_sources(branch, inner_name, seen))
         return pairs
-    for item in scope.expression.selects:
+    for item in query.selects:
         if item.alias_or_name == name:
             pairs = []
             for col in item.find_all(exp.Column):
                 pairs.extend(_resolve_column(scope, col, seen))
             return pairs
-    return []
+    pairs = []
+    stars = {
+        item.table if isinstance(item, exp.Column) else None
+        for item in query.selects
+        if item.is_star
+    }
+    for alias, (_, source) in scope.selected_sources.items():
+        if alias in stars or None in stars:
+            if isinstance(source, exp.Table):
+                pairs.append((_table_name(source), "*"))
+            else:
+                pairs.extend(_scope_output_sources(source, name, seen))
+    return pairs
 
 
 def _scope_containers(scope):
@@ -579,7 +727,7 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
         except SqlglotError as err:
             warnings.append(f"Could not trace column '{name}': {err}")
         else:
-            col_info["sources"] = _node_sources(node, dialect)
+            col_info["sources"] = _node_sources(node, name, qualified, dialect)
             # A root that only passes a column through (or a set-operation
             # root) takes the kind of the outermost hop that computed it
             if not _computes(node):

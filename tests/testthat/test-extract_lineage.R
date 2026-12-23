@@ -553,3 +553,132 @@ test_that("join keys are found inside a parenthesized FROM", {
     "t2.k -> x [join]"
   ))
 })
+
+test_that("columns keep their own names through SELECT * without a schema", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    WITH src AS (SELECT * FROM raw.orders),
+    kept AS (SELECT * FROM src WHERE qty > 1)
+    SELECT id, amount * 2 AS doubled FROM kept ORDER BY ts
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "raw.orders.amount -> doubled [transformation]",
+    "raw.orders.id -> id [identity]",
+    "raw.orders.qty -> doubled [filter]",
+    "raw.orders.qty -> id [filter]",
+    "raw.orders.ts -> doubled [sort]",
+    "raw.orders.ts -> id [sort]"
+  ))
+})
+
+test_that("a star over a join takes each column from the table that can own it", {
+  skip_if_no_sqlglot()
+
+  # o.* covers one table, and c's columns are written out
+  expect_edges(
+    extract_lineage("
+      SELECT id, region FROM (
+        SELECT o.*, c.region FROM orders AS o JOIN customers AS c USING (cust)
+      ) AS j
+    "),
+    c("orders.id -> id", "customers.region -> region")
+  )
+
+  # Either table could own id, so both are reported without a column name
+  expect_edges(
+    extract_lineage("
+      WITH j AS (SELECT * FROM orders AS o JOIN customers AS c ON o.k = c.k),
+      kept AS (SELECT * FROM j)
+      SELECT id FROM kept
+    "),
+    c("customers.* -> id", "orders.* -> id")
+  )
+})
+
+test_that("a join key read through SELECT * is an indirect source", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    WITH o AS (SELECT * FROM orders), c AS (SELECT * FROM customers)
+    SELECT o.id FROM o JOIN c USING (cust)
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "customers.cust -> id [join]",
+    "orders.cust -> id [join]",
+    "orders.id -> id [identity]"
+  ))
+})
+
+test_that("a correlated subquery's outer columns are indirect sources", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT c.name FROM customers AS c
+    WHERE EXISTS (SELECT 1 FROM orders AS o WHERE o.customer_id = c.id)
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "customers.id -> name [filter]",
+    "customers.name -> name [identity]",
+    "orders.customer_id -> name [filter]"
+  ))
+})
+
+test_that("a filter on a set operation follows column position", {
+  skip_if_no_sqlglot()
+
+  # The second branch calls the filtered column something else
+  lineage <- extract_lineage("
+    SELECT k FROM (
+      SELECT id AS k, z FROM a UNION ALL SELECT ident, zed FROM b
+    ) AS u WHERE z > 2
+  ", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "a.id -> k [identity]",
+    "a.z -> k [filter]",
+    "b.ident -> k [identity]",
+    "b.zed -> k [filter]"
+  ))
+})
+
+test_that("a lateral subquery's columns trace to what it selects", {
+  skip_if_no_sqlglot()
+
+  expected <- c(
+    "orders.cust -> latest [filter]",
+    "orders.cust -> id [filter]",
+    "orders.id -> id [identity]",
+    "pay.oid -> id [filter]",
+    "pay.oid -> latest [filter]",
+    "pay.paid -> latest [aggregation]"
+  )
+  queries <- c(
+    "SELECT o.id, l.latest FROM orders AS o CROSS JOIN LATERAL (
+       SELECT MAX(p.paid) AS latest FROM pay AS p WHERE p.oid = o.cust
+     ) AS l",
+    "SELECT o.id, l.latest FROM orders AS o CROSS JOIN LATERAL (
+       SELECT MAX(p.paid) FROM pay AS p WHERE p.oid = o.cust
+     ) AS l(latest)"
+  )
+  for (sql in queries) {
+    lineage <- extract_lineage(sql, dialect = "postgres", include_indirect = TRUE)
+    expect_identical(edge_kind_set(lineage), sort(expected))
+  }
+})
+
+test_that("an unnested column's alias resolves when a schema is supplied", {
+  skip_if_no_sqlglot()
+
+  expect_no_warning(
+    lineage <- extract_lineage(
+      "SELECT id, (SELECT string_agg(x, ',') FROM unnest(tags) AS x) AS tag_list
+       FROM posts",
+      schema = list(posts = c("id", "tags"))
+    )
+  )
+  expect_edges(lineage, "posts.id -> id")
+})

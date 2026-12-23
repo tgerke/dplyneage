@@ -453,6 +453,26 @@ test_that("filters before and after a mutate resolve to real columns", {
   expect_identical(node_columns(after, "df"), c("g", "x"))
 })
 
+test_that("verbs that keep every column can follow one another", {
+  skip_if_no_duckplyr_engine()
+
+  # Each of these wraps the one before in another SELECT *
+  lineage <- points_ddt() |>
+    dplyr::filter(x > 1) |>
+    dplyr::arrange(g) |>
+    dplyr::mutate(z = x + 1) |>
+    extract_lineage(include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "df.g -> g [identity]",
+    "df.g -> x [sort]",
+    "df.g -> z [sort]",
+    "df.x -> g [filter]",
+    "df.x -> x [identity]",
+    "df.x -> z [transformation]"
+  ))
+})
+
 test_that("renames applied to the frame's names map onto the relation", {
   skip_if_no_duckplyr_engine()
 

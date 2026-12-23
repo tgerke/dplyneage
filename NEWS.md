@@ -26,6 +26,15 @@ filed as tiered issues on GitHub.
   out of edge labels, and `compute()` tables keep their short names and
   their column types.
 
+* Columns trace through `SELECT *` without a schema. Two stars in a row,
+  as in `WITH src AS (SELECT * FROM orders), kept AS (SELECT * FROM src
+  WHERE qty > 1) SELECT id FROM kept`, lost every edge with no warning.
+  A single star traced every column to `orders.*` and dropped the
+  filters. Each column now traces to its own name in the table. On
+  duckplyr this hit pipelines such as `filter() |> arrange() |>
+  select()`. When a star covers several tables that could own a column,
+  its edges still start from `*`.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and
@@ -35,6 +44,14 @@ filed as tiered issues on GitHub.
   `str_flatten()`. A join written with `sql_on` falls back to sqlglot
   under `include_indirect`, as raw SQL in `filter()` already did.
   `anyNA()`, `cor()`, `cov()`, and `prod()` classify as aggregations.
+
+* Three more SQL shapes trace correctly. A column of a `LATERAL`
+  subquery or `CROSS APPLY` traces to what the subquery selects; it used
+  to point at the correlation key. Indirect edges include the outer
+  columns that a correlated subquery compares against. A filter on a set
+  operation reaches every branch by position, whatever name each branch
+  gives the column. Also, `unnest(tags) AS x` no longer stops a query
+  from tracing when a schema is supplied.
 
 * The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it,
