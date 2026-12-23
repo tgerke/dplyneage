@@ -47,16 +47,28 @@ test_that("the legend names the node types and edge kinds in the graph", {
   expect_identical(unlist(js(page, "__t.legend()")), c("Source", "Target", "Direct", "Indirect"))
 })
 
-test_that("indirect edges keep their dashes in the DOM", {
+test_that("only indirect edges are dashed", {
   page <- local_widget_page(rich_widget())
   for (edge in page$x$edges) {
-    dash <- js(page, sprintf("getComputedStyle(__t.path(%s)).strokeDasharray", q(edge$id)))
-    if (is.null(edge$style$strokeDasharray)) {
-      expect_identical(dash, "none")
-    } else {
-      expect_identical(dash, "6px, 4px")
-    }
+    dashes <- if (is.null(edge$style$strokeDasharray)) "none" else "6px, 4px"
+    expect_identical(edge_dashes(page, edge$id), dashes, label = edge$id)
   }
+
+  # React Flow's `animated` dashes an edge too, so aggregations must not set it
+  page <- local_widget_page(aggregation_widget())
+  kinds <- vapply(page$x$edges, function(e) e$data$transformation, "")
+  expect_setequal(kinds, c("identity", "aggregation"))
+  for (edge in page$x$edges) {
+    expect_identical(edge_dashes(page, edge$id), "none", label = edge$id)
+  }
+})
+
+test_that("a hand-built edge can still ask for moving dashes", {
+  example <- lineage_example()$x
+  example$edges[[1]]$animated <- TRUE
+  page <- local_widget_page(lineage_flow(example$nodes, example$edges))
+  expect_identical(edge_dashes(page, example$edges[[1]]$id), "5px")
+  expect_identical(edge_dashes(page, example$edges[[2]]$id), "none")
 })
 
 test_that("legend, minimap, and export button follow their options", {

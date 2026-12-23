@@ -81,12 +81,25 @@ test_that("hovering a column highlights its edges and dims the rest", {
 
   expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(lit), q(amber)))
   expect_identical(js(page, sprintf("__t.path(%s).style.strokeWidth", q(lit))), "3")
-  expect_true(js(page, sprintf("__t.edge(%s).classList.contains('animated')", q(lit))))
   expect_identical(js(page, sprintf("__t.path(%s).style.opacity", q(other))), "0.3")
 
   mouse_move(page, pane_corner(page))
   expect_eventually(page, sprintf("__t.path(%s).style.strokeWidth === '2'", q(lit)))
   expect_identical(js(page, sprintf("__t.path(%s).style.opacity", q(other))), "")
+})
+
+test_that("hovering keeps direct edges solid and indirect edges dashed", {
+  page <- local_widget_page(rich_widget())
+  direct <- edge_id(page$x, "orders", "amount")
+  indirect <- edge_id(page$x, "orders", "region", "id")
+
+  hover_column(page, "orders", "amount")
+  expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(direct), q(amber)))
+  expect_identical(edge_dashes(page, direct), "none")
+
+  hover_column(page, "orders", "region")
+  expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(indirect), q(amber)))
+  expect_identical(edge_dashes(page, indirect), "6px, 4px")
 })
 
 test_that("the column card shows type and label, and only where metadata exists", {

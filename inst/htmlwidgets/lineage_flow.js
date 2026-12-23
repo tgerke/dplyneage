@@ -771,10 +771,11 @@ function renderReactFlow(el, x, width, height, state) {
           );
 
           // Merge over the edge's own style so per-edge patterns
-          // (e.g. the dashes on indirect edges) survive highlighting
+          // (e.g. the dashes on indirect edges) survive highlighting.
+          // Leave `animated` alone: it dashes solid edges, and dashes
+          // mean indirect
           if (isConnected) {
             return Object.assign({}, edge, {
-              animated: true,
               style: Object.assign({}, edge.style, {
                 stroke: themeColors.edgeHighlight,
                 strokeWidth: 3

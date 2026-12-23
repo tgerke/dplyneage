@@ -52,7 +52,7 @@
 #' )
 #' edges <- list(
 #'   create_column_edge("orders", "amount", "daily_totals", "total",
-#'     label = "SUM()", animated = TRUE
+#'     label = "SUM()"
 #'   )
 #' )
 #' lineage_flow(nodes, edges)

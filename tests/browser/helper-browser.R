@@ -301,6 +301,11 @@ hover_column <- function(page, node, column) {
   mouse_move(page, js(page, sprintf("__t.center(__t.row(%s, %s))", q(node), q(column))))
 }
 
+# The dashes an edge is drawn with, or "none" for a solid line
+edge_dashes <- function(page, edge_id) {
+  js(page, sprintf("getComputedStyle(__t.path(%s)).strokeDasharray", q(edge_id)))
+}
+
 # Fixtures ---------------------------------------------------------------
 
 # A filter, a computed column, and a labelled source column: direct and
@@ -317,5 +322,17 @@ rich_widget <- function(...) {
     dplyr::mutate(doubled = amount * 2) |>
     dplyr::select(id, doubled) |>
     extract_lineage(engine = "r", include_indirect = TRUE)
+  lineage_flow(lineage, ...)
+}
+
+# One group key passed through and one sum, from the pure-R engine
+aggregation_widget <- function(...) {
+  testthat::skip_if_not_installed("dplyr")
+  testthat::skip_if_not_installed("dbplyr", "2.5.0")
+
+  lineage <- dbplyr::tbl_lazy(data.frame(customer_id = 1L, amount = 2.5), name = "orders") |>
+    dplyr::group_by(customer_id) |>
+    dplyr::summarise(total = sum(amount, na.rm = TRUE)) |>
+    extract_lineage(engine = "r")
   lineage_flow(lineage, ...)
 }
