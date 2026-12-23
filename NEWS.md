@@ -53,6 +53,9 @@ filed as tiered issues on GitHub.
   gives the column. Also, `unnest(tags) AS x` no longer stops a query
   from tracing when a schema is supplied.
 
+* The bundled React Flow moves from 12.10.0 to 12.12.1. Diagrams look the
+  same.
+
 * The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it,
   with identity hops transparent, the rule the R walkers already
