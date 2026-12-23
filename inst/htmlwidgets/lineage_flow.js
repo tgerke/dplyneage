@@ -95,9 +95,11 @@ function isIndirect(edge) {
   return INDIRECT_KINDS.indexOf(edge.data && edge.data.transformation) !== -1;
 }
 
+// A table's columns as text, which is what handle ids are once in the DOM.
+// R sends a single name unboxed, and create_table_node() accepts numbers.
 function columnsOf(node) {
   var cols = (node.data && node.data.columns) || [];
-  return Array.isArray(cols) ? cols : [cols];
+  return [].concat(cols).map(String);
 }
 
 // The columns to fold in each table with more than `foldOver` of them: the
@@ -195,7 +197,8 @@ function listColumns(columns) {
 
 // Columns whose name contains the query: the whole name first, then names
 // that start with it, then the rest, each from left to right and top to
-// bottom. A query with a dot is looked for in table.column too.
+// bottom. A query with a dot is looked for in table.column too, where the
+// table goes by the name in its header.
 function searchColumns(nodes, query) {
   var q = query.trim().toLowerCase();
   if (!q) {
@@ -205,14 +208,15 @@ function searchColumns(nodes, query) {
   nodes.slice().sort(function(a, b) {
     return a.position.x - b.position.x || a.position.y - b.position.y;
   }).forEach(function(node) {
+    var table = (node.data && node.data.label) || node.id;
     columnsOf(node).forEach(function(col) {
-      var names = q.indexOf('.') === -1 ? [col] : [col, node.id + '.' + col];
+      var names = q.indexOf('.') === -1 ? [col] : [col, table + '.' + col];
       var rank = Math.min.apply(null, names.map(function(name) {
         var at = name.toLowerCase().indexOf(q);
         return at === -1 ? 3 : at > 0 ? 2 : name.length > q.length ? 1 : 0;
       }));
       if (rank < 3) {
-        ranked[rank].push({ nodeId: node.id, column: col });
+        ranked[rank].push({ nodeId: node.id, table: table, column: col });
       }
     });
   });
@@ -590,6 +594,18 @@ function SearchPanel(props) {
     return props.id + '-option-' + i;
   }
   function onKeyDown(event) {
+    // While an input method composes text, its keys are for its own list.
+    // Escape stops here too: every widget on the page listens for it on the
+    // document, and would release its trace
+    if (event.nativeEvent.isComposing) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      props.onClose();
+      return;
+    }
     var step = { ArrowDown: 1, ArrowUp: shown.length - 1 }[event.key];
     if (shown.length === 0 || (step === undefined && event.key !== 'Enter')) {
       return;
@@ -675,8 +691,10 @@ function SearchPanel(props) {
               id: optionId(i),
               role: 'option',
               'aria-selected': i === active,
-              title: match.nodeId + '.' + match.column,
-              onMouseEnter: function() { setActive(i); },
+              title: match.table + '.' + match.column,
+              // Not onMouseEnter: that also fires when arrow keys scroll the
+              // list under a resting pointer, and would undo the step
+              onMouseMove: function() { setActive(i); },
               onClick: function() {
                 setActive(i);
                 props.onPick(match);
@@ -694,7 +712,7 @@ function SearchPanel(props) {
               }, match.column),
               React.createElement('span', {
                 style: Object.assign({ flex: 1, minWidth: '40px', textAlign: 'right', opacity: 0.7 }, clip)
-              }, match.nodeId)
+              }, match.table)
             );
           }),
           matches.length > shown.length
@@ -1073,7 +1091,13 @@ function renderReactFlow(el, x, width, height, state) {
         state.flow.setCenter(
           node.internals.positionAbsolute.x + node.measured.width / 2,
           node.internals.positionAbsolute.y + handle.y + handle.height / 2,
-          { zoom: Math.max(1, state.flow.getZoom()), duration: 300 }
+          {
+            zoom: Math.max(1, state.flow.getZoom()),
+            duration: 300,
+            // The default zooms out on the way, and a pick made meanwhile
+            // would read that zoom and keep it
+            interpolate: 'linear'
+          }
         );
       }
 
@@ -1388,7 +1412,8 @@ function renderReactFlow(el, x, width, height, state) {
               id: el.id + '-search',
               nodes: nodes,
               themeColors: themeColors,
-              onPick: showColumn
+              onPick: showColumn,
+              onClose: function() { setSearchOpen(false); }
             })
           : null,
         // Rendered outside .react-flow__viewport, so it neither scales
@@ -1535,7 +1560,7 @@ function svgNodeHeight(node) {
 // Column-row anchor for an edge endpoint; header center when the handle
 // isn't among the node's declared columns
 function svgAnchorY(node, handle) {
-  var i = columnsOf(node).indexOf(handle);
+  var i = columnsOf(node).indexOf(String(handle));
   if (i === -1) {
     return node.position.y + SVG_HEADER_H / 2;
   }

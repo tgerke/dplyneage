@@ -304,6 +304,15 @@ describe('searchColumns', () => {
     assert.deepEqual(found('nope'), []);
   });
 
+  test('goes by the name in the table header, which can differ from the id', () => {
+    const renamed = [{ id: 't1', position: { x: 0, y: 0 }, data: { label: 'Raw orders', columns: ['id'] } }];
+    assert.deepEqual(
+      lf.searchColumns(renamed, 'raw orders.i'),
+      [{ nodeId: 't1', table: 'Raw orders', column: 'id' }]
+    );
+    assert.deepEqual(lf.searchColumns(renamed, 't1.i'), []);
+  });
+
   test('leaves the nodes in their own order', () => {
     found('re');
     assert.deepEqual(nodes.map((n) => n.id), ['mart', 'orders', 'customers']);
@@ -799,6 +808,8 @@ describe('SVG helpers', () => {
     assert.deepEqual(lf.columnsOf({ data: { columns: ['a', 'b'] } }), ['a', 'b']);
     assert.deepEqual(lf.columnsOf({ data: { columns: 'a' } }), ['a']);
     assert.deepEqual(lf.columnsOf({}), []);
+    // create_table_node() takes numbers, and handle ids in the DOM are text
+    assert.deepEqual(lf.columnsOf({ data: { columns: [2020, 2021] } }), ['2020', '2021']);
   });
 
   test('node height is the header plus one row per column', () => {
@@ -810,6 +821,9 @@ describe('SVG helpers', () => {
     const node = { position: { x: 0, y: 100 }, data: { columns: ['a', 'b'] } };
     assert.equal(lf.svgAnchorY(node, 'b'), 100 + lf.SVG_HEADER_H + lf.SVG_ROW_H + lf.SVG_ROW_H / 2);
     assert.equal(lf.svgAnchorY(node, 'zz'), 100 + lf.SVG_HEADER_H / 2);
+    // A column named by a number, which R sends as one on both ends
+    const years = { position: node.position, data: { columns: [2020, 2021] } };
+    assert.equal(lf.svgAnchorY(years, 2021), lf.svgAnchorY(node, 'b'));
   });
 
   test('svgTruncate trims to the limit with an ellipsis', () => {
