@@ -388,6 +388,50 @@ def _bind_names(parsed, schema, dialect):
     return tree
 
 
+def _fill_named_windows(parsed):
+    """Copy each definition in a WINDOW clause into the OVER clauses that
+    name it, so its columns count as they would in an inline window.
+
+    sqlglot keeps `OVER w` as a bare name. A definition can extend another
+    one, before or after it in the clause: `v AS (w ORDER BY id)`. The
+    clause itself is dropped: a window that no function uses has no effect
+    on the result, and an output alias in the clause would pass for a
+    column. _as_written() undoes all of this for labels.
+    """
+    # Inner queries come first, because a definition can hold one
+    for select in reversed(list(parsed.find_all(exp.Select))):
+        windows = select.args.get("windows")
+        if not windows:
+            continue
+        select.set("windows", None)
+        select.meta["written"] = {"windows": windows}
+        # OVER W can use WINDOW w
+        definitions = {window.name.lower(): window for window in windows}
+        for window in list(select.find_all(exp.Window)):
+            if window.find_ancestor(exp.Select) is not select:
+                continue
+            # Using each definition once ends a circular reference
+            unused = dict(definitions)
+            definition = unused.pop(window.alias.lower(), None)
+            while definition:
+                parts = definition.copy().args
+                for part in ("partition_by", "order", "spec"):
+                    if parts.get(part) and not window.args.get(part):
+                        window.set(part, parts[part])
+                        window.meta.setdefault("written", {})[part] = None
+                definition = unused.pop(definition.alias.lower(), None)
+
+
+def _as_written(expression):
+    """Copy of `expression` for a label, with its named windows the way the
+    query has them."""
+    expression = expression.copy()
+    for node in expression.find_all(exp.Select, exp.Window):
+        for part, value in node.meta.get("written", {}).items():
+            node.set(part, value)
+    return expression
+
+
 def list_columns(sql, dialect="duckdb"):
     """Return the distinct column names referenced anywhere in a query."""
     parsed = parse_one(sql, dialect=dialect)
@@ -473,11 +517,11 @@ def _select_info(expression, dialect):
     except Exception:
         return {}
     info = {}
-    for select in selects:
-        inner = select.this if isinstance(select, exp.Alias) else select
+    labels = _as_written(expression).selects
+    for select, label in zip(selects, labels):
         info[select.alias_or_name] = {
-            "expression": inner.sql(dialect=dialect),
-            "type": _classify(inner),
+            "expression": label.unalias().sql(dialect=dialect),
+            "type": _classify(select.unalias()),
         }
     return info
 
@@ -523,7 +567,7 @@ def _computes(node):
 def _unqualified_sql(expr, dialect):
     """Render without table qualifiers so inner-hop labels read like the
     as-written outer ones. transform() copies; the Node tree is untouched."""
-    return expr.transform(
+    return _as_written(expr).transform(
         lambda n: exp.column(n.this) if isinstance(n, exp.Column) else n
     ).sql(dialect=dialect)
 
@@ -680,6 +724,7 @@ def extract_lineage(sql, dialect="duckdb", schema=None, include_indirect=False):
     """
     schema, schema_warning = _normalize_schema(schema)
     parsed = parse_one(sql, dialect=dialect)
+    _fill_named_windows(parsed)
     warnings = []
     if schema_warning:
         warnings.append(schema_warning)

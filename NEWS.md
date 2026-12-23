@@ -45,6 +45,18 @@ filed as tiered issues on GitHub.
   argument still wins, and a real connection still supplies column names
   and types.
 
+* Named windows trace on the sqlglot engine. `SUM(amount) OVER w`, with
+  `w` defined in a `WINDOW` clause, traced to `amount` alone. The
+  window's partition and order columns were lost with no warning. Such a
+  column now has the edges it would have with the window written inline,
+  and its edge label still shows the name. dbplyr names a window that
+  two expressions share on Postgres, MySQL, SQLite, and Spark. A grouped
+  `mutate()` with two aggregates lost its grouping column there with
+  `engine = "sqlglot"`, or when the default engine fell back to sqlglot.
+  With `include_indirect = TRUE`, a window that no function uses no
+  longer adds sort columns, and an alias in the `WINDOW` clause no
+  longer appears as a column of the table.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and
