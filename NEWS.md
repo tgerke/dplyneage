@@ -35,6 +35,16 @@ filed as tiered issues on GitHub.
   select()`. When a star covers several tables that could own a column,
   its edges still start from `*`.
 
+* Simulated dbplyr tables keep all their columns on the sqlglot engine. A
+  `dbplyr::tbl_lazy()` table has no database that can list its columns,
+  so the `SELECT *` that a `filter()` renders could not be expanded. The
+  columns went missing, both with `engine = "sqlglot"` and when the
+  default engine fell back to sqlglot, and the warning advised passing a
+  dbplyr table. Right, full, and three-table joins lost edges with no
+  warning. The column names now come from the table itself. A `schema`
+  argument still wins, and a real connection still supplies column names
+  and types.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and

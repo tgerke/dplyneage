@@ -663,6 +663,42 @@ lineage_walk.lazy_set_op_query <- function(qry, con, collector = NULL) {
   )
 }
 
+#' Columns a lazy query already knows for its base tables
+#'
+#' dbplyr stores a table's column names when the table is made, so they are
+#' in the tree even where the connection cannot list them, as on the
+#' simulate_*() connections. The walker names the tables, which keeps the
+#' names equal to the ones the sqlglot engine reads from the rendered SQL.
+#'
+#' @param qry A dbplyr lazy table, or one of its `lazy_query` nodes
+#' @param con The remote connection, used to unquote table paths
+#' @return List of column name vectors named by table, one per reference
+#'   to a base table, so a table that is used twice appears twice
+#' @noRd
+base_table_columns <- function(qry, con) {
+  # The later branches of a union are whole lazy tables
+  if (inherits(qry, "tbl_lazy")) {
+    qry <- qry$lazy_query
+  }
+  if (!inherits(qry, "lazy_query")) {
+    return(list())
+  }
+  if (!inherits(qry, "lazy_base_query")) {
+    inputs <- c(list(qry$x, qry$y), qry$joins$table, qry$unions$table)
+    return(do.call(c, lapply(inputs, base_table_columns, con = con)))
+  }
+  # Raw SQL has no name to give, and copy_inline() values have no sources
+  cols <- tryCatch(
+    lineage_walk(qry, con),
+    dplyneage_unsupported_lineage = function(cnd) list()
+  )
+  sources <- unlist(lapply(unname(cols), `[[`, "sources"), recursive = FALSE)
+  split(
+    vapply(sources, `[[`, character(1), "column_name"),
+    vapply(sources, `[[`, character(1), "table")
+  )
+}
+
 #' Merge two column maps from set-operation branches, unioning sources
 #' @noRd
 merge_column_maps <- function(x, y) {

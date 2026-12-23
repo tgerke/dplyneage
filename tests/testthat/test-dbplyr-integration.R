@@ -434,6 +434,233 @@ test_that("schema-qualified tables harvest their own comments", {
   expect_identical(stg$data$columnLabels, list(amount = "Staging comment"))
 })
 
+# --- simulated tables --------------------------------------------------
+
+# No database behind them: the connection cannot list a table's columns,
+# but dbplyr knows them
+orders_sim <- function(con = NULL) {
+  dbplyr::tbl_lazy(data.frame(id = 1, amount = 2), con = con, name = "orders")
+}
+customers_sim <- function(con = NULL) {
+  dbplyr::tbl_lazy(data.frame(id = 1, name = "a"), con = con, name = "customers")
+}
+
+expect_engines_agree <- function(query, label, include_indirect = FALSE) {
+  r_lineage <- extract_lineage(
+    query,
+    engine = "r", include_indirect = include_indirect
+  )
+  expect_no_warning(
+    sqlglot_lineage <- extract_lineage(
+      query,
+      engine = "sqlglot", include_indirect = include_indirect
+    )
+  )
+  expect_identical(
+    edge_kind_set(sqlglot_lineage), edge_kind_set(r_lineage),
+    label = label
+  )
+  expect_identical(
+    node_ids(sqlglot_lineage), node_ids(r_lineage),
+    label = label
+  )
+}
+
+test_that("the sqlglot engine uses the columns a simulated table knows", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  expect_no_warning(
+    filtered <- orders_sim() |>
+      dplyr::filter(amount > 1) |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(filtered, c(
+    "orders.id -> id",
+    "orders.amount -> amount"
+  ))
+
+  expect_no_warning(
+    computed <- orders_sim() |>
+      dplyr::filter(amount > 1) |>
+      dplyr::mutate(double = amount * 2) |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(computed, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.amount -> double"
+  ))
+
+  expect_no_warning(
+    joined <- orders_sim() |>
+      dplyr::left_join(customers_sim(), by = "id") |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(joined, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "customers.name -> name"
+  ))
+})
+
+test_that("the engines agree on simulated tables", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  orders <- orders_sim()
+  customers <- customers_sim()
+  refunds <- dbplyr::tbl_lazy(data.frame(id = 1, amount = 2), name = "refunds")
+
+  # One shape per kind of query node, since each keeps its tables in a
+  # different place
+  queries <- list(
+    bare = orders,
+    filtered = dplyr::filter(orders, amount > 1),
+    filtered_mutate = orders |>
+      dplyr::filter(amount > 1) |>
+      dplyr::mutate(double = amount * 2),
+    left_join = dplyr::left_join(orders, customers, by = "id"),
+    three_way_join = orders |>
+      dplyr::left_join(customers, by = "id") |>
+      dplyr::left_join(refunds, by = "id"),
+    join_of_filtered = dplyr::filter(orders, amount > 1) |>
+      dplyr::left_join(dplyr::filter(customers, name != "z"), by = "id"),
+    right_join = dplyr::right_join(orders, customers, by = "id"),
+    full_join = dplyr::full_join(orders, customers, by = "id"),
+    unioned = orders |>
+      dplyr::union_all(refunds) |>
+      dplyr::union_all(dplyr::filter(orders, amount > 1)),
+    set_difference = dplyr::setdiff(orders, refunds)
+  )
+
+  for (nm in names(queries)) {
+    expect_engines_agree(queries[[nm]], nm)
+    expect_engines_agree(
+      queries[[nm]], paste(nm, "(indirect)"),
+      include_indirect = TRUE
+    )
+  }
+  # Direct edges only: semi_join() renders as WHERE EXISTS, so sqlglot
+  # calls its keys filters where the R engine calls them joins
+  expect_engines_agree(
+    dplyr::semi_join(orders, customers, by = "id"), "semi_join"
+  )
+})
+
+test_that("simulated tables trace on backends that quote names differently", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    mssql = dbplyr::simulate_mssql(),
+    mysql = dbplyr::simulate_mysql(),
+    sqlite = dbplyr::simulate_sqlite()
+  )
+  for (nm in names(backends)) {
+    orders_sim(backends[[nm]]) |>
+      dplyr::filter(amount > 1) |>
+      dplyr::right_join(customers_sim(backends[[nm]]), by = "id") |>
+      expect_engines_agree(nm)
+  }
+})
+
+test_that("plain and schema-qualified simulated tables trace together", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  regions <- dbplyr::tbl_lazy(
+    data.frame(id = 1, region = "a"),
+    name = dbplyr::in_schema("stg", "regions")
+  )
+  expect_engines_agree(dplyr::filter(regions, id > 0), "qualified")
+  expect_engines_agree(
+    dplyr::left_join(orders_sim(), regions, by = "id"),
+    "plain and qualified"
+  )
+})
+
+test_that("a schema argument wins over a simulated table's own columns", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  lineage <- orders_sim() |>
+    dplyr::filter(amount > 1) |>
+    extract_lineage(
+      engine = "sqlglot",
+      schema = list(orders = c("id", "amount", "status"))
+    )
+  expect_edges(lineage, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.status -> status"
+  ))
+})
+
+test_that("simulated tables whose columns are unknown still warn", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # dbplyr knows what the raw query returns, not what is in raw_orders
+  raw_sql <- dplyr::tbl(
+    dbplyr::simulate_dbi(),
+    dbplyr::sql("SELECT * FROM raw_orders"),
+    vars = c("id", "amount")
+  )
+  expect_warning(
+    extract_lineage(raw_sql, engine = "sqlglot"),
+    "no schema is available to expand it"
+  )
+
+  # Unnamed frames are all called "df", so the SQL reads one table twice
+  same_name <- dplyr::left_join(
+    dbplyr::lazy_frame(id = 1, amount = 2),
+    dbplyr::lazy_frame(id = 1, name = "a"),
+    by = "id"
+  )
+  expect_warning(
+    extract_lineage(same_name, engine = "sqlglot"),
+    "no schema is available to expand it"
+  )
+})
+
+test_that("harvest_schema() asks the connection before the query tree", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+
+  schema <- harvest_schema(
+    con,
+    "SELECT * FROM orders JOIN archive USING (order_id)",
+    known = list(orders = "stale", archive = c("order_id", "note"))
+  )
+  expect_identical(schema$orders$amount, "numeric")
+  expect_null(schema$orders$stale)
+  expect_identical(schema$archive, c("order_id", "note"))
+})
+
+test_that("the sqlglot fallback keeps a simulated table's other columns", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  query <- orders_sim() |>
+    dplyr::filter(amount > 1) |>
+    dplyr::mutate(double = dbplyr::sql("amount * 2"))
+
+  expect_no_warning(
+    expect_message(
+      lineage <- extract_lineage(query),
+      "Falling back to the sqlglot engine"
+    )
+  )
+  expect_identical(lineage$metadata$engine, "sqlglot")
+  expect_edges(lineage, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.amount -> double"
+  ))
+})
+
 # --- mutate family ----------------------------------------------------
 
 test_that("the sqlglot engine matches the mutate-family expectations", {
