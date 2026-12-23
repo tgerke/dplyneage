@@ -50,8 +50,8 @@ pak::pak("tgerke/dplyneage")
 This README follows the development version, which is ahead of the 0.3.1
 release on CRAN. The dtplyr, duckplyr, and arrow engines, column labels,
 `lineage_check()`, `lineage_unused()`, `lineage_emit()`, and the theme,
-legend, and minimap options of `lineage_flow()` all need the GitHub
-install for now; the
+legend, minimap, folding, and search options of `lineage_flow()` all
+need the GitHub install for now; the
 [changelog](https://tgerke.github.io/dplyneage/news/) has the full list.
 
 dbplyr, dtplyr, and arrow pipelines need no Python at all, not even
@@ -125,15 +125,22 @@ with both. Click a column and the diagram isolates its trace cone
 again or press Escape. A computed column carries its defining expression
 as a label beside the row it feeds (`avg_order` here, which traces
 through the two aggregates it divides back to `orders.amount` and
-`orders.order_id`), and aggregation edges animate. Long expressions are
-trimmed; hover an edge for the full text. `lineage_flow()` also takes
-`theme = "dark"` (or `"auto"`) and `minimap = TRUE` for an overview map.
-A legend keyed to the node colors and edge styles in the diagram shows
-by default (`legend = FALSE` hides it), and a PNG download button lives
-in the zoom controls. In Shiny, `lineage_flowOutput()` and
-`renderLineageFlow()` embed the diagram, and a clicked column arrives on
-the server as `input$<outputId>_selected`, a list with `table` and
-`column` entries to feed `lineage_upstream()` or `lineage_downstream()`.
+`orders.order_id`). Long expressions are trimmed; hover an edge for the
+full text. `lineage_flow()` also takes `theme = "dark"` (or `"auto"`)
+and `minimap = TRUE` for an overview map. A legend keyed to the node
+colors and edge styles in the diagram shows by default (`legend = FALSE`
+hides it), and a PNG download button lives in the zoom controls. In
+Shiny, `lineage_flowOutput()` and `renderLineageFlow()` embed the
+diagram, and a clicked column arrives on the server as
+`input$<outputId>_selected`, a list with `table` and `column` entries to
+feed `lineage_upstream()` or `lineage_downstream()`.
+
+A table with more than 15 columns opens with its unchanged columns
+folded into one row, such as “23 unchanged”, so the renamed and computed
+ones stay in view. Click the row to open it, or set `fold_over` to move
+the limit. In a pipeline too wide to read all at once, the magnifier in
+the zoom controls searches the columns by name, zooms to the one you
+pick, and traces it.
 
 ## Local data frames
 
@@ -243,7 +250,7 @@ edges <- list(
   create_column_edge("customers", "customer_id", "customer_summary", "customer_id"),
   create_column_edge("customers", "name", "customer_summary", "customer_name"),
   create_column_edge("orders", "total_amount", "customer_summary", "total_spent",
-                     label = "SUM()", animated = TRUE)
+                     label = "SUM()")
 )
 
 lineage_flow(nodes, edges, height = "600px")

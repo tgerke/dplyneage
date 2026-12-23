@@ -5,6 +5,22 @@ the package against current column-level lineage tooling (SQLMesh,
 dbt, sqlglot, OpenLineage). The remaining roadmap from the audit is
 filed as tiered issues on GitHub.
 
+* `lineage_flow()` diagrams stay readable when tables are long. A table
+  with more than 15 columns opens with the columns it only passes along
+  folded into one row, such as "23 unchanged", which a click opens in
+  place. `fold_over` sets the limit, and `Inf` turns folding off. With
+  `include_indirect = TRUE`, each filter, join, grouping, or sort column
+  draws one dashed edge into the table's header; it used to draw one to
+  every output column. A magnifier in the zoom controls searches the
+  columns by name, zooms to the one picked, and traces it
+  (`search_button = FALSE` hides it). Aggregation edges are now solid,
+  because the legend says dashed means indirect. `animated = TRUE` still
+  works in `create_column_edge()`. At 1200 x 600, an ADSL-sized output (36
+  columns from `dm`, `ex`, and `ds`) opens with 9.6 px text, up from 4.9
+  px, and a 120-column table with 21 px, up from 1.6 px. Only the drawing
+  changes: `lineage_edges()`, `lineage_json()`, `lineage_diff()`, and the
+  other exports return the same data.
+
 * Queries without a schema trace again on current sqlglot. sqlglot 30.19
   renamed an attribute dplyneage reads, 30.22 stopped attributing bare
   column names when a table's columns are unknown, and 30.25 began

@@ -81,7 +81,7 @@ tbl(con, "customers") |>
   lineage_flow(height = "300px")
 ```
 
-Each output column connects back to the source column it came from. Try dragging the tables around, zooming with the mouse wheel, and hovering a column to highlight its connections. Clicking a column isolates its trace cone, everything upstream and downstream of it, and Escape (or a background click) releases it. The legend in the corner names the colors; `lineage_flow()` also offers `theme = "dark"`, a `minimap`, and a PNG download button in the zoom controls.
+Each output column connects back to the source column it came from. Try dragging the tables around, zooming with the mouse wheel, and hovering a column to highlight its connections. Clicking a column isolates its trace cone, everything upstream and downstream of it, and Escape (or a background click) releases it. The legend in the corner names the colors; `lineage_flow()` also offers `theme = "dark"`, a `minimap`, and a PNG download button in the zoom controls. In a larger diagram, the magnifier next to that button finds a column by name. A table with more than 15 columns starts with its unchanged columns folded into one row; click the row to see them.
 
 ## A realistic pipeline
 
@@ -124,7 +124,7 @@ computed <- tbl(con, "orders") |>
 lineage_flow(computed, height = "400px")
 ```
 
-Every new column traces to `orders.amount`, including `tier`, which was written against `amount_eur` rather than `amount`: a reference to a column defined earlier in the same `mutate()` resolves through it to the source. The two `across()` outputs each trace to their own input. `customer_share` also draws an edge from `customer_id`, because on a SQL backend the `.by` column becomes the `PARTITION BY` of a window function and so sits inside the expression that computes the share; the `sum()` in that expression makes the edge an aggregation, which the diagram animates.
+Every new column traces to `orders.amount`, including `tier`, which was written against `amount_eur` rather than `amount`: a reference to a column defined earlier in the same `mutate()` resolves through it to the source. The two `across()` outputs each trace to their own input. `customer_share` also draws an edge from `customer_id`, because on a SQL backend the `.by` column becomes the `PARTITION BY` of a window function and so sits inside the expression that computes the share; the `sum()` in that expression makes the edge an aggregation.
 
 `lineage_edges()` gives the same lineage as a table, one row per edge, with each computed column's classification and defining expression:
 
