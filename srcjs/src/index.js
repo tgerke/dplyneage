@@ -42,6 +42,8 @@ const TableNode = ({ data, isConnectable, id }) => {
   // on a node partially inside, selectedColumn the traced anchor
   const dimmedColumns = data.dimmedColumns || [];
   const selectedColumn = data.selectedColumn || null;
+  // Handle id on the header, set when an edge points at the whole table
+  const tableHandle = data.tableHandle || null;
 
   return (
     <div style={{
@@ -64,8 +66,24 @@ const TableNode = ({ data, isConnectable, id }) => {
         fontSize: '14px',
         borderTopLeftRadius: '6px',
         borderTopRightRadius: '6px',
-        letterSpacing: '0.01em'
+        letterSpacing: '0.01em',
+        position: 'relative'
       }}>
+        {tableHandle ? (
+          <Handle
+            type="target"
+            position={Position.Left}
+            id={tableHandle}
+            style={{
+              background: colors.border,
+              width: '10px',
+              height: '10px',
+              border: `2px solid ${nodeBg}`,
+              left: '-6px'
+            }}
+            isConnectable={isConnectable}
+          />
+        ) : null}
         {data.label}
       </div>
 
@@ -163,6 +181,19 @@ const TableNode = ({ data, isConnectable, id }) => {
 const LABEL_GAP = 14;
 const LABEL_RISE = 10;
 
+// SVG counts dashes from the start of a path. Dashed edges that meet at one
+// handle share their last stretch, where patterns counted from different
+// sources fill each other's gaps and look solid. This offset makes the
+// pattern end on a full dash at the target instead, so they coincide.
+const ruler = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+const dashOffsetFromTarget = (path, dasharray) => {
+  const dashes = String(dasharray).split(/[ ,]+/).map(parseFloat);
+  // Twice the sum, because SVG repeats an odd-length pattern to even it out
+  const period = 2 * dashes.reduce((sum, length) => sum + length, 0);
+  ruler.setAttribute('d', path);
+  return (period - ((ruler.getTotalLength() - dashes[0]) % period)) || 0;
+};
+
 // Smoothstep edge with a per-edge vertical "lane": data.laneFraction (0-1,
 // default 0.5) sets where between source and target the vertical segment
 // sits, so parallel edges don't draw on top of each other. The fraction is
@@ -188,6 +219,13 @@ const LineageEdge = (props) => {
     stepPosition: laneFraction
   });
 
+  const style = props.style && props.style.strokeDasharray
+    ? {
+        ...props.style,
+        strokeDashoffset: dashOffsetFromTarget(path, props.style.strokeDasharray)
+      }
+    : props.style;
+
   const labelStyle = props.labelStyle || {};
   // Canvas color, supplied per theme by the widget binding: labels knock
   // out the lines they cross instead of disappearing under them
@@ -201,7 +239,7 @@ const LineageEdge = (props) => {
       <BaseEdge
         id={props.id}
         path={path}
-        style={props.style}
+        style={style}
         markerEnd={props.markerEnd}
       />
       {props.label ? (

@@ -101,8 +101,77 @@ describe('computeLaneFractions', () => {
     near(fractions[key('ghost', 'b')], 0.5);
   });
 
+  test('the header sits above every row, so it takes the lane nearest the target', () => {
+    const nodes = [{ id: 't', data: { columns: ['a', 'b'] } }];
+    const fractions = lf.computeLaneFractions(nodes, [
+      edge('e1', 's', 'x', 't', 'b'),
+      edge('e2', 's', 'y', 't', lf.TABLE_HANDLE),
+      edge('e3', 's', 'z', 't', 'a')
+    ]);
+    assert.ok(fractions[key('t', lf.TABLE_HANDLE)] > fractions[key('t', 'a')]);
+    assert.ok(fractions[key('t', 'a')] > fractions[key('t', 'b')]);
+  });
+
   test('no edges means no lanes', () => {
     assert.deepEqual(lf.computeLaneFractions([{ id: 't', data: { columns: ['a'] } }], []), {});
+  });
+});
+
+describe('buildDisplay', () => {
+  const kind = (transformation, transformations) => ({
+    style: { stroke: '#94a3b8', strokeDasharray: '6 4' },
+    data: transformations ? { transformation, transformations } : { transformation }
+  });
+
+  test('direct edges are drawn as they are', () => {
+    const edges = [
+      edge('e1', 's', 'x', 't', 'a', { data: { transformation: 'identity' } }),
+      edge('e2', 's', 'x', 't', 'b', { data: { transformation: 'aggregation', expression: 'sum(x)' } }),
+      // built by hand, so unclassified, even though it is dashed
+      edge('e3', 's', 'y', 't', 'a', { style: { strokeDasharray: '5 5' } })
+    ];
+    const display = lf.buildDisplay(edges);
+    assert.equal(display.edges.length, 3);
+    display.edges.forEach((drawn, i) => assert.equal(drawn, edges[i]));
+    assert.deepEqual(display.drawnAs, { e1: 'e1', e2: 'e2', e3: 'e3' });
+    assert.deepEqual(display.tableTargets, {});
+  });
+
+  test('an indirect source is drawn once per target table, into the header', () => {
+    const edges = [
+      edge('d1', 's', 'x', 't', 'a', { data: { transformation: 'identity' } }),
+      edge('i1', 's', 'f', 't', 'a', kind('filter')),
+      edge('i2', 's', 'f', 't', 'b', kind('filter')),
+      edge('i3', 's', 'g', 't', 'a', kind('join')),
+      edge('i4', 's', 'f', 'u', 'a', kind('sort'))
+    ];
+    const before = structuredClone(edges);
+    const display = lf.buildDisplay(edges);
+    assert.deepEqual(
+      display.edges.map((e) => [e.id, e.source, e.sourceHandle, e.target, e.targetHandle]),
+      [
+        ['d1', 's', 'x', 't', 'a'],
+        ['i1', 's', 'f', 't', lf.TABLE_HANDLE],
+        ['i3', 's', 'g', 't', lf.TABLE_HANDLE],
+        ['i4', 's', 'f', 'u', lf.TABLE_HANDLE]
+      ]
+    );
+    assert.deepEqual(display.edges[1].style, edges[1].style);
+    // Every lineage edge maps to the line that stands for it, so a trace or
+    // a hover can light it
+    assert.deepEqual(display.drawnAs, { d1: 'd1', i1: 'i1', i2: 'i1', i3: 'i3', i4: 'i4' });
+    assert.deepEqual(display.tableTargets, { t: true, u: true });
+    assert.deepEqual(edges, before);
+  });
+
+  test('a merged edge collects every kind its members carry', () => {
+    const display = lf.buildDisplay([
+      edge('i1', 's', 'f', 't', 'a', kind('filter')),
+      edge('i2', 's', 'f', 't', 'b', kind('filter', ['filter', 'sort'])),
+      edge('i3', 's', 'f', 't', 'c', kind('join'))
+    ]);
+    assert.equal(display.edges.length, 1);
+    assert.deepEqual(display.edges[0].data.transformations, ['filter', 'sort', 'join']);
   });
 });
 
@@ -629,6 +698,23 @@ describe('renderSVG', () => {
     });
     assert.equal(html.includes('<path '), false);
     assert.ok(html.includes('Tables: 1 | Edges: 1'));
+  });
+
+  test('an indirect source draws one dashed edge into the header, and every edge is counted', () => {
+    const dashed = { style: { strokeDasharray: '6 4' }, data: { transformation: 'filter' } };
+    const wide = Object.assign({}, target, {
+      data: Object.assign({}, target.data, { columns: ['total', 'n'] })
+    });
+    const html = render({
+      nodes: [source, wide],
+      edges: [
+        edge('e1', 'orders', 'id', 'summary', 'total', dashed),
+        edge('e2', 'orders', 'id', 'summary', 'n', dashed)
+      ]
+    });
+    assert.equal(html.split('<path ').length - 1, 1);
+    assert.ok(html.includes(', 244 ' + lf.SVG_HEADER_H / 2 + '"'));
+    assert.ok(html.includes('Tables: 2 | Edges: 2'));
   });
 
   test('labels, columns, and tooltips are escaped before reaching innerHTML', () => {

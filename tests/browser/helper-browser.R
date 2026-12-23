@@ -231,8 +231,25 @@ wait_stable <- function(page, expr, timeout = 15) {
   }
 }
 
+table_handle <- "\ttable"
+
+# The edges a payload should be drawn with: direct edges as they are, and each
+# indirect source once per target table, into its header
+drawn_edges <- function(x) {
+  indirect <- vapply(x$edges, function(e) {
+    isTRUE(e$data$transformation %in% c("filter", "join", "group_by", "sort"))
+  }, logical(1))
+  edges <- x$edges
+  edges[indirect] <- lapply(edges[indirect], function(e) {
+    e$targetHandle <- table_handle
+    e
+  })
+  merged <- duplicated(lapply(edges, function(e) e[c("source", "sourceHandle", "target", "targetHandle")]))
+  edges[!(indirect & merged)]
+}
+
 # Mounted, measured, and done with its initial fitView
-wait_for_flow <- function(page, n_nodes = length(page$x$nodes), n_edges = length(page$x$edges)) {
+wait_for_flow <- function(page, n_nodes = length(page$x$nodes), n_edges = length(drawn_edges(page$x))) {
   wait_for(page, sprintf(
     "__t.all('.react-flow__node').length === %d &&
      __t.all('.react-flow__edge-path').length === %d &&
@@ -301,6 +318,14 @@ hover_column <- function(page, node, column) {
   mouse_move(page, js(page, sprintf("__t.center(__t.row(%s, %s))", q(node), q(column))))
 }
 
+edge_id <- function(x, source, source_handle, target_handle = NULL) {
+  hits <- Filter(function(e) {
+    e$source == source && e$sourceHandle == source_handle &&
+      (is.null(target_handle) || e$targetHandle == target_handle)
+  }, x$edges)
+  vapply(hits, function(e) e$id, "")
+}
+
 # The dashes an edge is drawn with, or "none" for a solid line
 edge_dashes <- function(page, edge_id) {
   js(page, sprintf("getComputedStyle(__t.path(%s)).strokeDasharray", q(edge_id)))
@@ -334,5 +359,23 @@ aggregation_widget <- function(...) {
     dplyr::group_by(customer_id) |>
     dplyr::summarise(total = sum(amount, na.rm = TRUE)) |>
     extract_lineage(engine = "r")
+  lineage_flow(lineage, ...)
+}
+
+# Three output columns shaped by a filter column and a column that both
+# filters and sorts, from the pure-R engine
+indirect_widget <- function(...) {
+  testthat::skip_if_not_installed("dplyr")
+  testthat::skip_if_not_installed("dbplyr", "2.5.0")
+
+  lineage <- dbplyr::tbl_lazy(
+    data.frame(id = 1L, amount = 2.5, region = "x", day = 1L),
+    name = "orders"
+  ) |>
+    dplyr::filter(region == "x", day > 0L) |>
+    dplyr::arrange(day) |>
+    dplyr::mutate(doubled = amount * 2) |>
+    dplyr::select(id, amount, doubled) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
   lineage_flow(lineage, ...)
 }

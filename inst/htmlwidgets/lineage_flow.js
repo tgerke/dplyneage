@@ -80,6 +80,55 @@ HTMLWidgets.widget({
   }
 });
 
+// The classifications of a column that shapes a whole table rather than
+// one output column: ol_indirect_kinds in R/openlineage.R
+var INDIRECT_KINDS = ['filter', 'join', 'group_by', 'sort'];
+
+// Handle on a table's header, for edges into the table as a whole. The tab
+// keeps it clear of column names, and unlike NUL it is legal in the XML
+// that PNG export serializes the DOM to.
+var TABLE_HANDLE = '\ttable';
+
+function isIndirect(edge) {
+  return INDIRECT_KINDS.indexOf(edge.data && edge.data.transformation) !== -1;
+}
+
+// The edges to draw for a graph. R connects an indirect source to every
+// output column of the table it shapes, which buries a long table in
+// dashes, so those are drawn as one edge into the table's header.
+// `drawnAs` maps each lineage edge to the edge drawn for it: traces and
+// hovers walk the lineage, then light up the drawing.
+function buildDisplay(edges) {
+  var drawn = [];
+  var drawnAs = {};
+  var merged = {};
+  var tableTargets = {};
+  edges.forEach(function(edge) {
+    if (!isIndirect(edge)) {
+      drawnAs[edge.id] = edge.id;
+      drawn.push(edge);
+      return;
+    }
+    var key = [edge.source, edge.sourceHandle, edge.target].join('\u0000');
+    var line = merged[key];
+    if (!line) {
+      line = merged[key] = Object.assign({}, edge, {
+        targetHandle: TABLE_HANDLE,
+        data: Object.assign({}, edge.data, { transformations: [] })
+      });
+      tableTargets[edge.target] = true;
+      drawn.push(line);
+    }
+    [].concat(edge.data.transformations || edge.data.transformation).forEach(function(kind) {
+      if (line.data.transformations.indexOf(kind) === -1) {
+        line.data.transformations.push(kind);
+      }
+    });
+    drawnAs[edge.id] = line.id;
+  });
+  return { edges: drawn, drawnAs: drawnAs, tableTargets: tableTargets };
+}
+
 // Assign each target column its own vertical "lane" (a fraction of the
 // horizontal span between source and target) so parallel smoothstep edges
 // don't draw on top of each other. Edges fanning into the same target
@@ -92,6 +141,7 @@ function computeLaneFractions(nodes, edges) {
       cols = [cols];
     }
     var lookup = {};
+    lookup[TABLE_HANDLE] = -1;
     cols.forEach(function(col, i) { lookup[col] = i; });
     columnOrder[node.id] = lookup;
   });
@@ -465,7 +515,8 @@ function renderReactFlow(el, x, width, height, state) {
     });
   });
 
-  var laneFractions = computeLaneFractions(x.nodes || [], x.edges || []);
+  var display = buildDisplay(x.edges || []);
+  var laneFractions = computeLaneFractions(x.nodes || [], display.edges);
   var adjacency = buildAdjacency(x.edges || []);
 
   // Column metadata for the hover tooltip, keyed by node id
@@ -487,7 +538,7 @@ function renderReactFlow(el, x, width, height, state) {
     return edge.style && edge.style.strokeDasharray;
   });
 
-  var initialEdges = (x.edges || []).map(function(edge) {
+  var initialEdges = display.edges.map(function(edge) {
     var data = Object.assign({}, edge.data);
     if (typeof data.laneFraction !== 'number') {
       var lane = laneFractions[edge.target + '\u0000' + edge.targetHandle];
@@ -608,7 +659,7 @@ function renderReactFlow(el, x, width, height, state) {
 
       // Hovered edge, anchored at the pointer. Edge labels are truncated,
       // so this card is where the full expression lives; indirect edges
-      // carry no expression and name their kind instead.
+      // carry no expression and name their kinds instead.
       var edgeTipState = useState(null);
       var edgeTip = edgeTipState[0];
       var setEdgeTip = edgeTipState[1];
@@ -624,7 +675,8 @@ function renderReactFlow(el, x, width, height, state) {
         var flip = left + 280 > wrapRect.width;
         setEdgeTip({
           expression: data.expression,
-          kind: data.transformation,
+          kinds: [].concat(data.transformations || data.transformation || 'lineage'),
+          indirect: isIndirect(edge),
           left: flip ? x - 14 : left,
           top: event.clientY - wrapRect.top,
           flip: flip
@@ -720,6 +772,7 @@ function renderReactFlow(el, x, width, height, state) {
           }
           return Object.assign({}, node, {
             data: Object.assign({}, node.data, {
+              tableHandle: display.tableTargets[node.id] ? TABLE_HANDLE : null,
               colors: themeNodeColors(node, theme),
               onColumnHover: onColumnHover,
               onColumnClick: onColumnClick,
@@ -756,25 +809,35 @@ function renderReactFlow(el, x, width, height, state) {
           return themedEdges;
         }
 
+        var inCone = {};
+        if (coneInfo) {
+          Object.keys(coneInfo.edgeIds).forEach(function(id) {
+            inCone[display.drawnAs[id]] = true;
+          });
+        }
+        var hovered = {};
+        if (hoveredHandle) {
+          var hoveredKey = hoveredHandle.nodeId + '\u0000' + hoveredHandle.handleId;
+          [adjacency.out, adjacency.inn].forEach(function(steps) {
+            (steps[hoveredKey] || []).forEach(function(step) {
+              hovered[display.drawnAs[step.edgeId]] = true;
+            });
+          });
+        }
+
         return themedEdges.map(function(edge) {
-          if (coneInfo && !coneInfo.edgeIds[edge.id]) {
+          if (coneInfo && !inCone[edge.id]) {
             return Object.assign({}, edge, {
               animated: false,
               style: Object.assign({}, edge.style, { opacity: 0.15 })
             });
           }
 
-          // Check if this edge is connected to the hovered handle
-          var isConnected = hoveredHandle && (
-            (edge.source === hoveredHandle.nodeId && edge.sourceHandle === hoveredHandle.handleId) ||
-            (edge.target === hoveredHandle.nodeId && edge.targetHandle === hoveredHandle.handleId)
-          );
-
           // Merge over the edge's own style so per-edge patterns
           // (e.g. the dashes on indirect edges) survive highlighting.
           // Leave `animated` alone: it dashes solid edges, and dashes
           // mean indirect
-          if (isConnected) {
+          if (hovered[edge.id]) {
             return Object.assign({}, edge, {
               style: Object.assign({}, edge.style, {
                 stroke: themeColors.edgeHighlight,
@@ -925,7 +988,13 @@ function renderReactFlow(el, x, width, height, state) {
                 React.createElement('div', {
                   key: 'kind',
                   style: { fontWeight: 600, textTransform: 'capitalize' }
-                }, (edgeTip.kind || 'lineage').replace(/_/g, ' ')),
+                }, edgeTip.kinds.join(', ').replace(/_/g, ' ')),
+                edgeTip.indirect
+                  ? React.createElement('div', {
+                      key: 'scope',
+                      style: { marginTop: '3px', lineHeight: '1.35' }
+                    }, 'Applies to the whole table')
+                  : null,
                 edgeTip.expression
                   ? React.createElement('div', {
                       key: 'expr',
@@ -1086,9 +1155,10 @@ function renderSVG(el, x, width, height) {
     '; border: 1px solid ' + (dark ? '#3f3f46' : '#e0e0e0') + '; display: block;">';
 
   // One arrowhead marker per distinct edge color, so arrows match lines
+  var drawnEdges = buildDisplay(edges).edges;
   var markerIds = {};
   var defs = '';
-  edges.forEach(function(edge) {
+  drawnEdges.forEach(function(edge) {
     var stroke = (edge.style && edge.style.stroke) || '#64748b';
     if (dark) {
       stroke = darkEdgeColor(stroke);
@@ -1104,7 +1174,7 @@ function renderSVG(el, x, width, height) {
   html += '<defs>' + defs + '</defs>';
 
   // Edges under nodes, matching the React layering
-  edges.forEach(function(edge) {
+  drawnEdges.forEach(function(edge) {
     var sourceNode = nodes.find(function(n) { return n.id === edge.source; });
     var targetNode = nodes.find(function(n) { return n.id === edge.target; });
     if (!sourceNode || !targetNode) {
@@ -1215,6 +1285,8 @@ if (typeof module !== 'undefined' && module.exports) {
     SVG_NODE_W: SVG_NODE_W,
     SVG_HEADER_H: SVG_HEADER_H,
     SVG_ROW_H: SVG_ROW_H,
+    TABLE_HANDLE: TABLE_HANDLE,
+    buildDisplay: buildDisplay,
     computeLaneFractions: computeLaneFractions,
     buildAdjacency: buildAdjacency,
     walkCone: walkCone,

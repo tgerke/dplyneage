@@ -67,6 +67,12 @@ Hovering a column shows a small card with its captured type and label
 (see \code{\link[=extract_lineage]{extract_lineage()}}'s \code{schema} and \code{labels} arguments); columns
 with neither stay quiet. The static SVG fallback shows the same
 information through native browser tooltips.
+
+A column that filters, joins, groups, or sorts a table shapes every
+column in it (see \code{\link[=extract_lineage]{extract_lineage()}}'s \code{include_indirect} argument),
+so it is drawn once, as a dashed edge into the table's header. Only
+the drawing combines those edges: \code{\link[=lineage_edges]{lineage_edges()}} and the exports
+list one per output column.
 }
 \examples{
 # Build a small diagram by hand

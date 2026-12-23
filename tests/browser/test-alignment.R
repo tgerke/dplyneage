@@ -2,7 +2,7 @@
 # it should touch. Edges leave the right edge of the source handle and arrive
 # at the left edge of the target handle, both at mid height.
 edge_offsets <- function(page) {
-  edges <- lapply(page$x$edges, function(e) {
+  edges <- lapply(drawn_edges(page$x), function(e) {
     e[c("id", "source", "sourceHandle", "target", "targetHandle")]
   })
   js(page, sprintf("(function(edges) { return edges.map(function(e) {
@@ -23,7 +23,7 @@ edge_offsets <- function(page) {
 # scale, so 1px separates the two cleanly.
 expect_edges_on_handles <- function(page) {
   offsets <- edge_offsets(page)
-  expect_length(offsets, length(page$x$edges))
+  expect_length(offsets, length(drawn_edges(page$x)))
   for (offset in offsets) {
     expect_lt(offset$source, 1, label = paste("source end of", offset$id, "(px off its handle)"))
     expect_lt(offset$target, 1, label = paste("target end of", offset$id, "(px off its handle)"))
@@ -41,7 +41,7 @@ scaled <- function(factor) {
 
 test_that("edges meet their handles", {
   expect_edges_on_handles(local_widget_page(lineage_example()))
-  expect_edges_on_handles(local_widget_page(rich_widget()))
+  expect_edges_on_handles(local_widget_page(indirect_widget()))
 })
 
 # Regression test for srcjs/patches/@xyflow+system+0.0.84.patch: a reveal.js

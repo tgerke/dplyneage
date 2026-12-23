@@ -47,9 +47,48 @@ test_that("the legend names the node types and edge kinds in the graph", {
   expect_identical(unlist(js(page, "__t.legend()")), c("Source", "Target", "Direct", "Indirect"))
 })
 
+test_that("an indirect source is drawn once per table, into its header", {
+  page <- local_widget_page(indirect_widget())
+  indirect <- Filter(function(e) !is.null(e$style$strokeDasharray), page$x$edges)
+  expect_length(indirect, 6)
+
+  dashed <- unlist(js(page, "__t.all('.react-flow__edge').filter(function(g) {
+    return getComputedStyle(g.querySelector('.react-flow__edge-path')).strokeDasharray !== 'none';
+  }).map(function(g) { return g.dataset.id; })"))
+  expect_setequal(dashed, c(
+    edge_id(page$x, "orders", "region")[[1]],
+    edge_id(page$x, "orders", "day")[[1]]
+  ))
+
+  # The payload keeps one edge per output column; only the drawing merges
+  expect_equal(js(page, "document.querySelectorAll('.react-flow__edge').length"), 5)
+  expect_length(page$x$edges, 9)
+  expect_identical(
+    js(page, sprintf("__t.handle('output', %s, 'target').parentElement.innerText", q(table_handle))),
+    "output"
+  )
+  # A table nothing indirect points at gets no handle on its header
+  expect_true(js(page, sprintf("__t.handle('orders', %s, 'target') === undefined", q(table_handle))))
+})
+
+# Dashes are counted from the start of a path. Edges that meet at one handle
+# share their last stretch, and unless they agree there the gaps fill in and
+# the line looks solid.
+test_that("dashed edges into one header line up where they overlap", {
+  page <- local_widget_page(indirect_widget())
+  ends <- vapply(c("region", "day"), function(column) {
+    js(page, sprintf("(function(p) {
+      var pattern = parseFloat(getComputedStyle(p).strokeDashoffset) + p.getTotalLength();
+      return pattern %% 10;
+    })(__t.path(%s))", q(edge_id(page$x, "orders", column)[[1]])))
+  }, numeric(1))
+  # 6 on, 4 off: a pattern position of 6 is the end of a dash
+  expect_equal(unname(ends), c(6, 6), tolerance = 0.01)
+})
+
 test_that("only indirect edges are dashed", {
   page <- local_widget_page(rich_widget())
-  for (edge in page$x$edges) {
+  for (edge in drawn_edges(page$x)) {
     dashes <- if (is.null(edge$style$strokeDasharray)) "none" else "6px, 4px"
     expect_identical(edge_dashes(page, edge$id), dashes, label = edge$id)
   }

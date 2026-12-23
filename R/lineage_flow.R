@@ -17,6 +17,12 @@
 #' with neither stay quiet. The static SVG fallback shows the same
 #' information through native browser tooltips.
 #'
+#' A column that filters, joins, groups, or sorts a table shapes every
+#' column in it (see [extract_lineage()]'s `include_indirect` argument),
+#' so it is drawn once, as a dashed edge into the table's header. Only
+#' the drawing combines those edges: [lineage_edges()] and the exports
+#' list one per output column.
+#'
 #' @param nodes The output of [extract_lineage()], or a list of nodes
 #'   created with [create_table_node()].
 #' @param edges A list of edges created with [create_column_edge()].

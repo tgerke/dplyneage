@@ -60,6 +60,8 @@
 #' (window `ORDER BY` columns included) to every output column, since
 #' these conditions shape the whole result, and are classified by how
 #' the column is used (`"filter"`, `"join"`, `"group_by"`, `"sort"`).
+#' [lineage_flow()] draws each such column as one edge into the table's
+#' header.
 #'
 #' A named list stitches a multi-model pipeline into one graph. Each
 #' element (lazy table or SQL string) is analyzed on its own, and any
