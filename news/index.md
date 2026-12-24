@@ -7,6 +7,104 @@ package against current column-level lineage tooling (SQLMesh, dbt,
 sqlglot, OpenLineage). The remaining roadmap from the audit is filed as
 tiered issues on GitHub.
 
+- Queries without a schema trace again on current sqlglot. sqlglot 30.19
+  renamed an attribute dplyneage reads, 30.22 stopped attributing bare
+  column names when a table’s columns are unknown, and 30.25 began
+  rejecting a query when one of those names is also an output alias, as
+  in `SELECT COALESCE(amount, 0) AS amount FROM orders`. Raw SQL and
+  duckplyr frames lost some or all of their edges, and set operations
+  could error. dplyneage now settles what a bare name refers to before
+  sqlglot sees the query: a column the query already reads, then an
+  earlier alias, then the only table whose columns are unknown. A name
+  that several tables could own is left untraced, and the rest of the
+  query still traces. Two kinds of answer change as a result. A column
+  now beats an alias of the same name, so
+  `SELECT a + b AS a, a * 2 AS c` traces `c` to `a` alone, and a schema
+  that covers only some of the tables settles names it used to leave
+  open. The minimum sqlglot is now 26.0.0, because most queries failed
+  on the 23.0.0 declared before.
+
+- duckplyr lineage reads the SQL that duckdb 2.0 renders. Keys inside
+  its parenthesized joins are found, its `CAST(1.0 AS DOUBLE)` literals
+  stay out of edge labels, and
+  [`compute()`](https://dplyr.tidyverse.org/reference/compute.html)
+  tables keep their short names and their column types.
+
+- Columns trace through `SELECT *` without a schema. Two stars in a row,
+  as in
+  `WITH src AS (SELECT * FROM orders), kept AS (SELECT * FROM src WHERE qty > 1) SELECT id FROM kept`,
+  lost every edge with no warning. A single star traced every column to
+  `orders.*` and dropped the filters. Each column now traces to its own
+  name in the table. On duckplyr this hit pipelines such as
+  `filter() |> arrange() |> select()`. When a star covers several tables
+  that could own a column, its edges still start from `*`.
+
+- Simulated dbplyr tables keep all their columns on the sqlglot engine.
+  A
+  [`dbplyr::tbl_lazy()`](https://dbplyr.tidyverse.org/reference/tbl_lazy.html)
+  table has no database that can list its columns, so the `SELECT *`
+  that a [`filter()`](https://dplyr.tidyverse.org/reference/filter.html)
+  renders could not be expanded. The columns went missing, both with
+  `engine = "sqlglot"` and when the default engine fell back to sqlglot,
+  and the warning advised passing a dbplyr table. Right, full, and
+  three-table joins lost edges with no warning. The column names now
+  come from the table itself. A `schema` argument still wins, and a real
+  connection still supplies column names and types.
+
+- The sqlglot engine compares names the way each database does. On
+  Postgres, Snowflake, and Oracle, `"Amount"` in quotes is a different
+  column from `Amount`, and a quoted name could lose its edges. This hit
+  raw SQL and dbplyr tables alike. On databases that ignore case, such
+  as duckdb, SQLite, and SQL Server, dbplyr tables now keep the case of
+  their names. `ADLB.AVAL` used to come out as `adlb.aval`, without its
+  column type and comment, and a pipeline did not connect when only some
+  of its models went through sqlglot. Raw SQL still reports unquoted
+  names in the case the database folds them to. Expressions on edges now
+  spell names as the query does.
+
+- Named windows trace on the sqlglot engine. `SUM(amount) OVER w`, with
+  `w` defined in a `WINDOW` clause, traced to `amount` alone. The
+  window’s partition and order columns were lost with no warning. Such a
+  column now has the edges it would have with the window written inline,
+  and its edge label still shows the name. dbplyr names a window that
+  two expressions share on Postgres, MySQL, SQLite, and Spark. A grouped
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) with
+  two aggregates lost its grouping column there with
+  `engine = "sqlglot"`, or when the default engine fell back to sqlglot.
+  With `include_indirect = TRUE`, a window that no function uses no
+  longer adds sort columns, and an alias in the `WINDOW` clause no
+  longer appears as a column of the table.
+
+- The default dbplyr engine reports edges it used to drop. With
+  `include_indirect = TRUE` these are the columns of a
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) right
+  after a left or inner join, which dbplyr 2.6 stores on the join, and
+  those of a filter on the right-hand table of
+  [`semi_join()`](https://dplyr.tidyverse.org/reference/filter-joins.html)
+  or
+  [`anti_join()`](https://dplyr.tidyverse.org/reference/filter-joins.html).
+  With or without it, the ordering column is a source of an aggregate
+  that has a
+  [`window_frame()`](https://dbplyr.tidyverse.org/reference/window_order.html),
+  and of a windowed `str_flatten()`. A join written with `sql_on` falls
+  back to sqlglot under `include_indirect`, as raw SQL in
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html)
+  already did. [`anyNA()`](https://rdrr.io/r/base/NA.html),
+  [`cor()`](https://rdrr.io/r/stats/cor.html),
+  [`cov()`](https://rdrr.io/r/stats/cor.html), and
+  [`prod()`](https://rdrr.io/r/base/prod.html) classify as aggregations.
+
+- Three more SQL shapes trace correctly. A column of a `LATERAL`
+  subquery or `CROSS APPLY` traces to what the subquery selects; it used
+  to point at the correlation key. Indirect edges include the outer
+  columns that a correlated subquery compares against. A filter on a set
+  operation reaches every branch by position, whatever name each branch
+  gives the column. Also, `unnest(tags) AS x` no longer stops a query
+  from tracing when a schema is supplied.
+
+- The bundled React Flow moves from 12.10.0 to 12.12.1. Diagrams look
+  the same.
+
 - The sqlglot engine (raw SQL, the dbplyr fallback, and every duckplyr
   frame) classifies a column by the outermost hop that computes it, with
   identity hops transparent, the rule the R walkers already applied. A

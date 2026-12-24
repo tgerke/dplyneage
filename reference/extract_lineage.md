@@ -35,11 +35,12 @@ extract_lineage(
   ([`dbplyr::sql_render()`](https://dbplyr.tidyverse.org/reference/sql_build.html),
   dtplyr's generated data.table call, or the rewritten duckdb SQL for
   duckplyr; arrow plans have none). When a dbplyr table is handled by
-  the sqlglot engine instead, its database connection is used to harvest
-  table schemas automatically. Plain data frames are not accepted: dplyr
-  executes each verb on them immediately, leaving no query tree to read.
-  Wrap the frame first: `dbplyr::tbl_lazy(df, name = "df")` builds a
-  lazy table with no database at all, which is enough for lineage;
+  the sqlglot engine instead, table schemas come from its database
+  connection, or from the column names the table carries when it has no
+  database behind it. Plain data frames are not accepted: dplyr executes
+  each verb on them immediately, leaving no query tree to read. Wrap the
+  frame first: `dbplyr::tbl_lazy(df, name = "df")` builds a lazy table
+  with no database at all, which is enough for lineage;
   `dtplyr::lazy_dt(df, name = "df")` and
   `duckplyr::as_duckdb_tibble(df)` do the same on those backends;
   [`dbplyr::memdb_frame()`](https://dbplyr.tidyverse.org/reference/memdb.html)
@@ -64,15 +65,14 @@ extract_lineage(
   Optional table schema used by the sqlglot engine to attribute
   unqualified columns to the right table and to expand `SELECT *`: a
   named list mapping table names to character vectors of column names,
-  e.g. `list(orders = c("order_id", "amount"))`. A typed form also
-  works, mapping column names to type strings
-  (`list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))`); the
-  types then show as column tooltips, the same way a harvested database
-  schema's do. Mainly relevant for SQL strings: the R walkers read exact
-  provenance from the query tree, a dbplyr table that falls back to
-  sqlglot harvests its schema from the database connection
-  automatically, and duckplyr frames harvest file-reader schemas
-  themselves (entries given here win).
+  e.g. `list(orders = c("order_id", "amount"))`. Spell the names as the
+  query does. A typed form also works, mapping column names to type
+  strings (`list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))`);
+  the types then show as column tooltips, the same way a harvested
+  database schema's do. Mainly relevant for SQL strings: the R walkers
+  read exact provenance from the query tree, a dbplyr table that falls
+  back to sqlglot harvests its schema automatically, and duckplyr frames
+  harvest file-reader schemas themselves (entries given here win).
 
 - labels:
 
@@ -252,7 +252,7 @@ library(dplyr)
 
 con <- DBI::dbConnect(duckdb::duckdb())
 #> duckdb keeps downloaded extensions and secrets in a temporary directory:
-#> ℹ /tmp/RtmpER0WlT/duckdb
+#> ℹ /tmp/RtmpIhaPaK/duckdb
 #> This is removed when the R session ends.
 #> • Extensions are re-downloaded each session.
 #> • Secrets are lost.

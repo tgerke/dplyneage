@@ -11,7 +11,8 @@ extract_lineage_from_sql(
   sql,
   dialect = "duckdb",
   schema = NULL,
-  include_indirect = FALSE
+  include_indirect = FALSE,
+  exact_names = FALSE
 )
 ```
 
@@ -32,6 +33,12 @@ extract_lineage_from_sql(
 - include_indirect:
 
   Also collect filter/join/group/sort columns?
+
+- exact_names:
+
+  Take a name in `schema` as it stands when the query does not show
+  whether it needs quotes? Otherwise it is folded the way the database
+  folds bare names.
 
 ## Value
 

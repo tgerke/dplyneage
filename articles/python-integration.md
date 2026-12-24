@@ -61,7 +61,7 @@ env, or a system Python), reticulate will respect it as usual. Just make
 sure `sqlglot` is installed there:
 
 ``` bash
-pip install 'sqlglot>=23.0.0'
+pip install 'sqlglot>=26.0.0'
 ```
 
 ``` r
@@ -142,8 +142,9 @@ records which one ran.
     - [`extract_lineage()`](https://tgerke.github.io/dplyneage/reference/extract_lineage.md):
       main user-facing function, dispatches to an engine
     - [`harvest_schema()`](https://tgerke.github.io/dplyneage/reference/harvest_schema.md):
-      reads table schemas from your database connection so unqualified
-      columns are attributed to the right table
+      reads table schemas from your database connection, or from the
+      table itself when there is no database, so unqualified columns are
+      attributed to the right table
     - [`convert_lineage_to_graph()`](https://tgerke.github.io/dplyneage/reference/convert_lineage_to_graph.md):
       creates visualization nodes and edges
 
@@ -154,9 +155,11 @@ to. Pipelines walked in R (dbplyr, dtplyr, arrow) sidestep the problem
 entirely: the walker reads provenance from the query tree, so no schema
 is ever needed. (When a dbplyr table falls back to sqlglot, dplyneage
 lists the columns of each referenced table from the live connection and
-hands that schema to sqlglot automatically. duckplyr frames do the
-equivalent for their file readers, so a `read_parquet_duckdb()` source
-binds its columns without help.)
+hands that schema to sqlglot automatically. A
+[`tbl_lazy()`](https://dbplyr.tidyverse.org/reference/tbl_lazy.html)
+table has no database to ask, so its column names come from the table
+itself. duckplyr frames do the equivalent for their file readers, so a
+`read_parquet_duckdb()` source binds its columns without help.)
 
 For raw SQL strings, you can pass a schema yourself:
 
@@ -192,8 +195,12 @@ extract_lineage(query, dialect = "mysql")
 ```
 
 The dialect should match your database backend to ensure accurate
-parsing. See the [sqlglot documentation](https://sqlglot.com/) for the
-full list of dialects.
+parsing. It also decides how names are compared: `"Amount"` and `Amount`
+are the same column on duckdb, but two different ones on Postgres,
+Snowflake, and Oracle. In the lineage of a SQL string, unquoted names
+appear in the case the database folds them to, which is upper case on
+Snowflake and Oracle and lower case on most others. See the [sqlglot
+documentation](https://sqlglot.com/) for the full list of dialects.
 
 ## Performance
 

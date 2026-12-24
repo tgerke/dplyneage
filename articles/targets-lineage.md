@@ -65,7 +65,7 @@ tables it read and the columns it made from them.
 
 publish <- function(recipe, name, message) {
   with_transaction(
-    replace_table(recipe, name),
+    create_table(recipe, name, replace = TRUE),
     author = "targets",
     commit_message = message
   )

@@ -95,7 +95,7 @@ publish <- function(recipe, name, message) {
     lineage_json(extract_lineage(setNames(list(recipe), name)), pretty = FALSE)
   }
   with_transaction(
-    replace_table(recipe, name),
+    create_table(recipe, name, replace = TRUE),
     author = "pipeline",
     commit_message = message,
     commit_extra_info = lineage
@@ -267,8 +267,8 @@ get_ducklake_table_version("adsl", v2) |>
 #> # A tibble: 2 × 2
 #>   SAFFL     n
 #>   <chr> <dbl>
-#> 1 Y       252
-#> 2 N        54
+#> 1 N        54
+#> 2 Y       252
 ```
 
 The lineage did not:
