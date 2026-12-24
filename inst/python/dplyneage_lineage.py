@@ -218,6 +218,60 @@ def _own_columns(node, select):
     ]
 
 
+def _merged_keys(select, sources):
+    """What each USING key of a query merges, by the name of the key: a list
+    with one item for each side of its joins, the aliases of the tables that
+    could be that side. `sources` holds the query's own (alias, known columns)
+    pairs. A table known not to have the key is left out, since sqlglot would
+    reject the query."""
+    sources = {alias.name: (alias, columns) for alias, columns in sources}
+    merged = {}
+
+    def read(item):
+        tables = []
+        if item.alias_or_name in sources:
+            tables = [sources[item.alias_or_name]]
+        elif isinstance(item, exp.Subquery):
+            # Parentheses around tables, not around a query
+            tables = read(item.this)
+        return join_all(item, tables)
+
+    def join_all(item, left):
+        for join in item.args.get("joins") or []:
+            if join.kind in ("SEMI", "ANTI"):
+                continue
+            right = read(join.this)
+            for key in join.args.get("using") or []:
+                sides = merged.setdefault(key.name, [])
+                for side in (left, right):
+                    known = [alias for alias, cols in side if cols and key.name in cols]
+                    aliases = known or [alias for alias, cols in side if cols is None]
+                    # A key merged before is one column from then on
+                    before = any(alias in seen for seen in sides for alias in aliases)
+                    if aliases and not before:
+                        sides.append(aliases)
+            left = left + right
+        return left
+
+    first = select.find(exp.From)
+    if first:
+        items = [first.this, *(select.args.get("laterals") or [])]
+        join_all(select, [table for item in items for table in read(item)])
+    return merged
+
+
+def _coalesce(name, aliases):
+    """A USING key of several tables, the way sqlglot writes it."""
+    cols = [exp.column(name.copy(), table=alias.copy()) for alias in aliases]
+    return exp.func("COALESCE", *cols)
+
+
+def _is_window_function(func):
+    """Is this aggregate the function of an OVER clause, not part of one?"""
+    window = func.find_ancestor(exp.Window, exp.Select)
+    return isinstance(window, exp.Window) and window.this.find(exp.AggFunc) is func
+
+
 def _bind_scope(scope, schema, dialect):
     """Attribute the bare column names of one scope; see _bind_names()."""
     select = scope.expression
@@ -234,13 +288,7 @@ def _bind_scope(scope, schema, dialect):
     while outer:
         visible.update(outer.sources)
         outer = outer.parent
-    # sqlglot merges the two sides of a USING key itself
-    join_keys = {
-        key.name
-        for join in select.find_all(exp.Join)
-        if join.kind not in ("SEMI", "ANTI")
-        for key in join.args.get("using") or []
-    }
+    join_keys = _merged_keys(select, levels[0])
     pseudocolumns = set(getattr(dialect, "PSEUDOCOLUMNS", ()))
     if not select.args.get("connect"):
         pseudocolumns.discard("LEVEL")
@@ -251,6 +299,14 @@ def _bind_scope(scope, schema, dialect):
             alias_clauses |= {"expressions", "where"}
     aliases = {}
     read = {}
+
+    def merge_key(node):
+        bare = isinstance(node, exp.Column) and not node.table
+        sides = join_keys.get(node.name) if bare else None
+        if not sides or node.find_ancestor(exp.Select):
+            return node
+        # Of several tables, sqlglot takes the one joined last
+        return _coalesce(node.this, [aliases[-1] for aliases in sides])
 
     def bind(col, clause):
         root, *fields = col.parts
@@ -268,9 +324,10 @@ def _bind_scope(scope, schema, dialect):
         ):
             return
         if name in join_keys:
-            # sqlglot only merges them outside HAVING and QUALIFY
-            if clause in ("having", "qualify") and name in aliases:
-                col.replace(root.copy())
+            # sqlglot merges these itself, but not in HAVING and QUALIFY, nor in
+            # ORDER BY and DISTINCT ON once _columns_behind_star() selects them
+            if clause in ("having", "qualify", "order", "distinct"):
+                col.replace(merge_key(exp.column(root.copy())))
             return
 
         table, certain = read.get(name), True
@@ -279,11 +336,15 @@ def _bind_scope(scope, schema, dialect):
         target = None
         if clause in alias_clauses and not certain and not fields:
             target = aliases.get(name)
-        # An aggregate can't be grouped by or aggregated again, so there the
-        # name has to be a column
+        # An aggregate can't be grouped by, nor aggregated again except by a
+        # window function, which can't take another window function either. So
+        # there the name has to be a column
         if target is not None and target.find(exp.AggFunc):
             around = col.find_ancestor(exp.AggFunc, exp.Window, exp.Select)
-            if clause == "group" or isinstance(around, exp.AggFunc):
+            nested = isinstance(around, exp.AggFunc) and (
+                target.find(exp.Window) or not _is_window_function(around)
+            )
+            if clause == "group" or nested:
                 target = None
 
         if target is not None and not target.find(exp.Column):
@@ -317,7 +378,7 @@ def _bind_scope(scope, schema, dialect):
         for col in _own_columns(item, select):
             bind(col, "expressions")
         if isinstance(item, exp.Alias):
-            aliases[item.alias] = item.this
+            aliases[item.alias] = item.this.transform(merge_key)
 
     outputs = set(select.named_selects)
     for col in _own_columns(select, select):
@@ -340,8 +401,9 @@ def _bind_scope(scope, schema, dialect):
 
 def _columns_behind_star(scope, names, schema):
     """The columns in `names` that a star in `scope` passes on, each
-    qualified by the source it comes from. Leaves out those that several
-    sources could own, and any star that sqlglot can expand itself."""
+    qualified by the source it comes from, or merged if it is a USING key.
+    Leaves out those that several sources could own, and any star that sqlglot
+    can expand itself."""
     select = scope.expression
     # udf(x).* spreads out the fields of one value instead
     stars = [
@@ -367,10 +429,17 @@ def _columns_behind_star(scope, names, schema):
     for key in ("replace", "rename"):
         changed = stars[0].find(exp.Star).args.get(key) or []
         taken.update(item.alias for item in changed)
+    merged = {} if table else _merged_keys(select, covered)
     passed = []
     for name, identifier in names.items():
+        if name in taken:
+            continue
         owner, _ = _column_owner(name, [covered])
-        if owner is not None and name not in taken:
+        sides = merged.get(name)
+        if sides and (owner is not None or all(len(side) == 1 for side in sides)):
+            key = _coalesce(identifier, [alias for side in sides for alias in side])
+            passed.append(exp.alias_(key, identifier.copy()))
+        elif owner is not None:
             passed.append(exp.column(identifier.copy(), table=owner.copy()))
     return passed
 
@@ -428,7 +497,6 @@ def _bind_names(folded, schema, dialect):
     column would make sqlglot reject the query.
     """
     tree = qualify_tables(folded.copy(), dialect=dialect)
-    schema = MappingSchema(schema or {}, dialect=dialect)
     dialect = Dialect.get_or_raise(dialect)
     for scope in traverse_scope(tree):
         if isinstance(scope.expression, exp.Select):
@@ -701,6 +769,24 @@ def _scope_output_sources(scope, name, seen):
     return pairs
 
 
+def _resolve_bare_name(scope, name, schema):
+    """Base-table (table, column) pairs behind a name in HAVING or QUALIFY
+    that sqlglot left without a table. It resolves these two clauses in a step
+    of their own, which it skips on Oracle. Before 30.22 that step also missed
+    names in queries without a schema. Such a name is a column of one source,
+    or of several if it is a USING key, or else an output alias."""
+    for level in _source_levels(scope, schema):
+        owners = [alias for alias, columns in level if columns and name in columns]
+        if owners:
+            cols = [exp.column(name, table=alias.copy()) for alias in owners]
+            return [
+                pair for col in cols for pair in _resolve_column(scope, col, set())
+            ]
+        if name in scope.expression.named_selects:
+            return _scope_output_sources(scope, name, set())
+    return []
+
+
 def _scope_containers(scope):
     """(node, kind) pairs for the clauses of one scope that shape its
     result without projecting: WHERE/HAVING (filter), GROUP BY (group_by),
@@ -730,9 +816,10 @@ def _scope_containers(scope):
     return containers
 
 
-def _indirect_refs(qualified, dialect):
+def _indirect_refs(qualified, schema):
     """Columns referenced in WHERE/HAVING/JOIN ON/GROUP BY/ORDER BY, window
-    ORDER BY included, resolved to base tables.
+    ORDER BY included, resolved to base tables. `schema` is None if the query
+    could not be qualified; names without a table are then left alone.
 
     These shape the result without appearing in it (OpenLineage's
     "indirect" lineage). Each scope's clauses resolve through that scope's
@@ -757,7 +844,12 @@ def _indirect_refs(qualified, dialect):
                 # that subquery's scope, which is visited on its own
                 if col.find_ancestor(exp.Select) is not expr:
                     continue
-                for table, column in _resolve_column(scope, col, set()):
+                clause = col.find_ancestor(exp.Having, exp.Qualify, exp.Select)
+                if schema is None or col.table or clause is expr:
+                    pairs = _resolve_column(scope, col, set())
+                else:
+                    pairs = _resolve_bare_name(scope, col.name, schema)
+                for table, column in pairs:
                     key = (table, column, kind)
                     if key in seen:
                         continue
@@ -798,7 +890,8 @@ def extract_lineage(
     # columns resolve to their tables. Go on without if that fails.
     tree = folded
     try:
-        tree = _bind_names(folded, schema, dialect)
+        known = MappingSchema(schema or {}, dialect=dialect)
+        tree = _bind_names(folded, known, dialect)
         qualified = qualify(
             tree.copy(),
             schema=schema,
@@ -807,7 +900,7 @@ def extract_lineage(
         )
     except SqlglotError as err:
         warnings.append(f"Could not fully qualify query: {err}")
-        qualified = folded
+        qualified, known = folded, None
 
     output_names = qualified.named_selects
     if "*" in output_names:
@@ -852,5 +945,5 @@ def extract_lineage(
         "warnings": warnings,
     }
     if include_indirect:
-        result["indirect"] = _indirect_refs(qualified, dialect)
+        result["indirect"] = _indirect_refs(qualified, known)
     return result

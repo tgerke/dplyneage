@@ -566,6 +566,26 @@ test_that("simulated tables trace on backends that quote names differently", {
   }
 })
 
+test_that("the engines agree on filters after a summary", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # dbplyr writes these as HAVING
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    mssql = dbplyr::simulate_mssql(),
+    snowflake = dbplyr::simulate_snowflake(),
+    oracle = dbplyr::simulate_oracle()
+  )
+  for (nm in names(backends)) {
+    orders_sim(backends[[nm]]) |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(total = sum(amount, na.rm = TRUE)) |>
+      dplyr::filter(total > 1) |>
+      expect_engines_agree(nm, include_indirect = TRUE)
+  }
+})
+
 test_that("plain and schema-qualified simulated tables trace together", {
   skip_if_no_sqlglot()
   skip_if_no_r_engine()

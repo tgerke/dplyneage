@@ -602,6 +602,32 @@ test_that("a column the query has already read beats an alias", {
   )
 })
 
+test_that("a window function can aggregate the alias of an aggregate", {
+  skip_if_no_sqlglot()
+
+  expect_edges(
+    extract_lineage("
+      SELECT g, SUM(a) AS s, SUM(s) OVER (ORDER BY g) AS total
+      FROM df GROUP BY g
+    "),
+    c("df.g -> g", "df.a -> s", "df.a -> total", "df.g -> total")
+  )
+  # Nothing else can, so here s has to be a column
+  expect_edges(
+    extract_lineage("
+      SELECT g, SUM(a) AS s, RANK() OVER (ORDER BY SUM(s)) AS place
+      FROM df GROUP BY g
+    "),
+    c("df.g -> g", "df.a -> s", "df.s -> place")
+  )
+  expect_edges(
+    extract_lineage("
+      SELECT g, SUM(a) OVER () AS s, SUM(s) OVER () AS total FROM df
+    "),
+    c("df.g -> g", "df.a -> s", "df.s -> total")
+  )
+})
+
 test_that("grouping by a constant's alias keeps the query's lineage", {
   skip_if_no_sqlglot()
 
@@ -1005,4 +1031,198 @@ test_that("edge labels keep the name of a window", {
     expect_setequal(edges$source_column, c("a", "g", "id"))
     expect_identical(unique(edges$expression), label)
   }
+})
+
+# HAVING and QUALIFY ---------------------------------------------------
+#
+# sqlglot resolves the names in these two clauses apart from the rest of
+# the query and can leave them without a table. The Python module fills
+# those in; see _bind_scope() and _resolve_bare_name()
+
+test_that("HAVING filters on Oracle whether or not a schema is known", {
+  skip_if_no_sqlglot()
+
+  for (schema in list(NULL, list(df = c("g", "a", "b")))) {
+    lineage <- extract_lineage(
+      "SELECT g, SUM(a) AS s FROM df GROUP BY g HAVING SUM(b) > 1",
+      dialect = "oracle", schema = schema, include_indirect = TRUE
+    )
+    expect_identical(tolower(edge_kind_set(lineage)), c(
+      "df.a -> s [aggregation]",
+      "df.b -> g [filter]",
+      "df.b -> s [filter]",
+      "df.g -> g [identity]",
+      "df.g -> s [group_by]"
+    ))
+  }
+})
+
+test_that("a query that cannot be qualified keeps what it names in full", {
+  skip_if_no_sqlglot()
+
+  schemas <- list(
+    unknown_key = list(df = c("id", "a", "b"), d2 = "id"),
+    no_columns = list(df = character())
+  )
+  sources <- c("df", "df, UNNEST(df.x), UNNEST(df.y)")
+  for (nm in names(schemas)) {
+    for (source in sources) {
+      warnings <- capture_warnings(
+        lineage <- extract_lineage(paste("
+          SELECT df.id FROM", source, "JOIN d2 USING (k) WHERE df.b > 1
+          GROUP BY df.id HAVING MAX(a) > 1
+        "), schema = schemas[[nm]], include_indirect = TRUE)
+      )
+      expect_match(warnings, "Could not fully qualify query", all = FALSE)
+      expect_identical(edge_kind_set(lineage), c(
+        "df.b -> id [filter]",
+        "df.id -> id [group_by]"
+      ), label = paste(nm, "from", source))
+    }
+  }
+})
+
+test_that("a USING key in HAVING stands for both its columns", {
+  skip_if_no_sqlglot()
+
+  queries <- list(
+    having = list(
+      sql = "
+        SELECT id, COUNT(*) AS n FROM df JOIN d2 USING (id)
+        GROUP BY id HAVING id > 1",
+      edges = c(
+        "d2.id -> id [identity]",
+        "d2.id -> n [filter,group_by,join]",
+        "df.id -> id [identity]",
+        "df.id -> n [filter,group_by,join]"
+      )
+    ),
+    having_alias = list(
+      sql = "
+        SELECT id, MAX(id) AS m, COUNT(*) AS n FROM df JOIN d2 USING (id)
+        GROUP BY id HAVING m > 1",
+      edges = c(
+        "d2.id -> id [identity]",
+        "d2.id -> m [aggregation]",
+        "d2.id -> n [filter,group_by,join]",
+        "df.id -> id [identity]",
+        "df.id -> m [aggregation]",
+        "df.id -> n [filter,group_by,join]"
+      )
+    )
+  )
+  for (nm in names(queries)) {
+    for (schema in list(NULL, list(df = c("id", "a"), d2 = c("id", "y")))) {
+      expect_no_warning(
+        lineage <- extract_lineage(
+          queries[[nm]]$sql,
+          schema = schema, include_indirect = TRUE
+        )
+      )
+      expect_identical(edge_kind_set(lineage), queries[[nm]]$edges, label = nm)
+    }
+  }
+})
+
+test_that("a USING key read through SELECT * stands for both its columns", {
+  skip_if_no_sqlglot()
+
+  queries <- list(
+    selected = list(
+      sql = "
+        SELECT id AS r, 1 AS n FROM (
+          SELECT * FROM df JOIN d2 USING (id) ORDER BY id
+        ) AS q",
+      edges = c(
+        "d2.id -> n [join,sort]",
+        "d2.id -> r [transformation]",
+        "df.id -> n [join,sort]",
+        "df.id -> r [transformation]"
+      )
+    ),
+    filtered = list(
+      sql = "
+        SELECT COUNT(*) AS n FROM (SELECT * FROM df JOIN d2 USING (id)) AS q
+        WHERE id > 1",
+      edges = c("d2.id -> n [filter,join]", "df.id -> n [filter,join]")
+    ),
+    in_parentheses = list(
+      sql = "
+        SELECT id AS r, 1 AS n FROM (
+          SELECT * FROM (df JOIN d2 USING (id)) JOIN d3 USING (id)
+        ) AS q",
+      edges = c(
+        "d2.id -> n [join]",
+        "d2.id -> r [transformation]",
+        "d3.id -> n [join]",
+        "d3.id -> r [transformation]",
+        "df.id -> n [join]",
+        "df.id -> r [transformation]"
+      )
+    )
+  )
+  schemas <- list(
+    NULL,
+    list(df = c("id", "a")),
+    list(d2 = c("id", "y"), d3 = c("id", "z"))
+  )
+  for (nm in names(queries)) {
+    for (schema in schemas) {
+      lineage <- extract_lineage(
+        queries[[nm]]$sql,
+        schema = schema, include_indirect = TRUE
+      )
+      expect_identical(edge_kind_set(lineage), queries[[nm]]$edges, label = nm)
+    }
+  }
+
+  # A star of one table passes on the key of that table alone
+  lineage <- extract_lineage("
+    SELECT id AS r FROM (SELECT df.* FROM df JOIN d2 USING (id)) AS q
+  ")
+  expect_identical(edge_kind_set(lineage), "df.id -> r [identity]")
+})
+
+test_that("a USING key names every table that could be its left side", {
+  skip_if_no_sqlglot()
+
+  sql <- "
+    SELECT x FROM (
+      SELECT * FROM df JOIN d2 ON df.a = d2.k JOIN d3 USING (x)
+    ) AS q"
+  # Nothing says that any of them has an x
+  expect_edges(
+    extract_lineage(sql),
+    c("d2.* -> x", "d3.* -> x", "df.* -> x")
+  )
+  expect_edges(
+    extract_lineage(sql, schema = list(d3 = c("x", "z"))),
+    c("d2.x -> x", "d3.x -> x", "df.x -> x")
+  )
+  expect_edges(
+    extract_lineage(sql, schema = list(d3 = c("x", "z"), df = c("a", "x"))),
+    c("d3.x -> x", "df.x -> x")
+  )
+})
+
+test_that("a USING key leaves out a table whose schema lacks it", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT df.a FROM df JOIN d2 USING (id) GROUP BY df.a HAVING MAX(id) > 1
+  ", schema = list(d2 = "k"), include_indirect = TRUE)
+  expect_identical(edge_kind_set(lineage), c(
+    "d2.id -> a [join]",
+    "df.a -> a [identity]",
+    "df.id -> a [filter,join]"
+  ))
+
+  expect_edges(
+    extract_lineage("
+      SELECT id AS r FROM (
+        SELECT DISTINCT ON (g) * FROM df JOIN d2 USING (id) JOIN d3 USING (g)
+      ) AS q
+    ", schema = list(d2 = c("id", "y"))),
+    c("d2.id -> r", "df.id -> r")
+  )
 })

@@ -68,6 +68,21 @@ filed as tiered issues on GitHub.
   longer adds sort columns, and an alias in the `WINDOW` clause no
   longer appears as a column of the table.
 
+* Filters in a `HAVING` clause keep their edges on the sqlglot engine.
+  With `include_indirect = TRUE`, Oracle queries lost all of them, with
+  no warning, whenever the column names were known. That includes every
+  `summarise() |> filter()` pipeline that dbplyr renders for Oracle.
+  Without a schema, recent versions of sqlglot rejected a query that
+  selects a `USING` key and also names it in `HAVING`, and the query lost
+  every edge. Also without a schema, a window function over an
+  aggregate's alias, such as `SUM(total) OVER ()`, now traces to the
+  columns behind `total`. It used to point at a column `total` that the
+  table does not have.
+
+* A `USING` key read through `SELECT *` traces to the key column of both
+  tables on the sqlglot engine. Unless the schema listed every table, its
+  edges started at `*`, and a filter on the key was lost.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and
