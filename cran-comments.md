@@ -1,8 +1,27 @@
+## Summary
+
+This updates dplyneage from 0.3.1 to 0.4.0. It adds lineage for dtplyr,
+duckplyr, and arrow pipelines, and repairs raw SQL input, which lost edges
+with current releases of the Python library sqlglot. NEWS.md lists the
+breaking changes first.
+
 ## R CMD check results
 
 0 errors | 0 warnings | 1 note
 
-* This is a new submission.
+* checking HTML version of manual: skipped, because the HTML Tidy that ships
+  with macOS is too old. This is specific to the local machine.
+
+## Test environments
+
+* local macOS (aarch64), R 4.6.1, with current CRAN versions of all
+  suggested packages, and again without the suggested packages
+* GitHub Actions: ubuntu-latest, macos-latest, and windows-latest, all with
+  the release version of R
+
+## Reverse dependencies
+
+There are no reverse dependencies.
 
 ## Bundled JavaScript
 
@@ -18,25 +37,19 @@ the bundle in `reactflow-bundle.min.js.LICENSE.txt`.
 
 ## Python and network access
 
-Lineage for dplyr/dbplyr pipelines is computed entirely in R. Raw SQL
-input is handled by the Python sqlglot library through reticulate, which
-is a Suggests dependency.
+Lineage for dbplyr, dtplyr, and arrow pipelines is computed in R. Raw SQL
+and duckplyr frames go through the Python library sqlglot by way of
+reticulate, which is a Suggests dependency.
 
 Because reticulate provisions its Python environment on first use, and
 that requires network access, nothing in this package starts Python during
-a CRAN check. The sqlglot examples, the sqlglot tests, and the raw-SQL
-chunks in `vignette("getting-started")` are all conditional on `NOT_CRAN`
-being set, so they are skipped on CRAN and run in the maintainer's and CI
-environments. `.onLoad()` calls `reticulate::py_require()` to declare the
-sqlglot requirement, which only records it and does no I/O.
+a CRAN check. The sqlglot examples, the sqlglot tests, and the code in
+`vignette("getting-started")` all depend on `NOT_CRAN` being set, so they
+are skipped on CRAN and run in the maintainer's and CI environments. A
+vignette rebuilt without `NOT_CRAN` shows that code without its output.
+`.onLoad()` calls `reticulate::py_require()` to declare the sqlglot
+requirement, which only records it and does no I/O.
 
-The affected chunks of `vignette("getting-started")` therefore render as
-unevaluated code on CRAN. The fully rendered vignette is on the package
-website, linked from DESCRIPTION.
-
-## Test environments
-
-* local macOS, R 4.5.2
-* GitHub Actions: ubuntu-latest (devel, release, oldrel-1), macOS-latest
-  (release), windows-latest (release)
-* win-builder (devel and release)
+`lineage_emit()` sends data only to a server address the user supplies. Its
+example is in `\dontrun{}` because it needs a running OpenLineage server,
+and its tests, which use a local server from webfakes, are skipped on CRAN.
