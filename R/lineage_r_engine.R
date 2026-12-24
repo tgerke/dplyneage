@@ -245,6 +245,18 @@ lineage_walk <- function(qry, con, collector = NULL) {
   UseMethod("lineage_walk")
 }
 
+#' Walk a node that renders as a subquery
+#'
+#' dbplyr leaves ORDER BY out of a subquery without LIMIT, so that sort
+#' shapes nothing. Unions and set operations keep their branches' sorts.
+#' @noRd
+walk_subquery <- function(qry, con, collector = NULL) {
+  if (inherits(qry, "lazy_select_query") && is.null(qry$limit)) {
+    qry$order_by <- NULL
+  }
+  lineage_walk(qry, con, collector)
+}
+
 #' @exportS3Method
 lineage_walk.default <- function(qry, con, collector = NULL) {
   unsupported_lineage(paste0("query nodes of class <", class(qry)[[1]], ">"))
@@ -477,7 +489,7 @@ uses_raw_sql <- function(e) {
 # selects.
 #' @exportS3Method
 lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
-  inner <- lineage_walk(qry$x, con, collector)
+  inner <- walk_subquery(qry$x, con, collector)
   check_indirect_raw_sql(collector, qry$where, "filter()")
   check_indirect_raw_sql(collector, qry$having, "filter()")
   check_indirect_raw_sql(collector, qry$group_by, "group_by()")
@@ -557,8 +569,8 @@ lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
 #' @exportS3Method
 lineage_walk.lazy_multi_join_query <- function(qry, con, collector = NULL) {
   tables <- c(
-    list(lineage_walk(qry$x, con, collector)),
-    lapply(qry$joins$table, lineage_walk, con = con, collector = collector)
+    list(walk_subquery(qry$x, con, collector)),
+    lapply(qry$joins$table, walk_subquery, con = con, collector = collector)
   )
   if (collecting(collector)) {
     for (j in seq_len(nrow(qry$joins))) {
@@ -589,8 +601,8 @@ lineage_walk.lazy_multi_join_query <- function(qry, con, collector = NULL) {
 # are coalesced from both sides, so both count as sources
 #' @exportS3Method
 lineage_walk.lazy_rf_join_query <- function(qry, con, collector = NULL) {
-  xm <- lineage_walk(qry$x, con, collector)
-  ym <- lineage_walk(qry$y, con, collector)
+  xm <- walk_subquery(qry$x, con, collector)
+  ym <- walk_subquery(qry$y, con, collector)
   check_join_raw_sql(collector, qry$by)
   note_indirect(collector, "join", qry$by$x, xm)
   note_indirect(collector, "join", qry$by$y, ym)
@@ -621,9 +633,9 @@ lineage_walk.lazy_rf_join_query <- function(qry, con, collector = NULL) {
 # walked when collecting, since it contributes no direct lineage.
 #' @exportS3Method
 lineage_walk.lazy_semi_join_query <- function(qry, con, collector = NULL) {
-  inner <- lineage_walk(qry$x, con, collector)
+  inner <- walk_subquery(qry$x, con, collector)
   if (collecting(collector)) {
-    y_cols <- lineage_walk(qry$y, con, collector)
+    y_cols <- walk_subquery(qry$y, con, collector)
     check_join_raw_sql(collector, qry$by)
     note_indirect(collector, "join", qry$by$x, inner)
     note_indirect(collector, "join", qry$by$y, y_cols)

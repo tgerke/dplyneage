@@ -652,6 +652,46 @@ test_that("group keys and sort columns are classified by use", {
   )
 })
 
+# The source columns that sort the id column of a query
+id_sorted_by <- function(query, ...) {
+  edges <- lineage_edges(
+    extract_lineage(query, engine = "r", include_indirect = TRUE, ...)
+  )
+  sorts <- edges$transformation == "sort" & edges$target_column == "id"
+  sort(edges$source_column[sorts])
+}
+
+test_that("a sort that dbplyr drops from a subquery adds no edges", {
+  skip_if_no_r_engine()
+
+  other <- dbplyr::tbl_lazy(data.frame(id = 1, x = 1), name = "other")
+  left <- dbplyr::tbl_lazy(mutate_df(), name = "df") |> dplyr::arrange(a)
+  right <- dplyr::arrange(other, x)
+
+  dropped <- list(
+    mutate = left |>
+      dplyr::mutate(m = a + b) |>
+      dplyr::mutate(z = m * 2),
+    left_join = dplyr::left_join(left, right, by = "id"),
+    right_join = dplyr::right_join(left, right, by = "id"),
+    semi_join = dplyr::semi_join(left, right, by = "id")
+  )
+  for (nm in names(dropped)) {
+    # dbplyr warns that it ignores ORDER BY in subqueries without LIMIT
+    sorts <- suppressWarnings(id_sorted_by(dropped[[nm]]))
+    expect_identical(sorts, character(), label = nm)
+  }
+
+  # dbplyr keeps a sort that a LIMIT needs, and one in the branch of a union
+  limited <- dplyr::left_join(head(left, 3), other, by = "id")
+  expect_identical(id_sorted_by(limited), "a")
+  branch <- dplyr::union_all(
+    dplyr::select(left, id, a),
+    dplyr::select(other, id, a = x)
+  )
+  expect_identical(id_sorted_by(branch), "a")
+})
+
 test_that("join keys on both sides become indirect join edges", {
   skip_if_no_r_engine()
 

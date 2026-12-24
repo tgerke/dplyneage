@@ -299,6 +299,12 @@ current releases of sqlglot.
   `str_flatten()`. `anyNA()`, `cor()`, `cov()`, and `prod()` classify as
   aggregations.
 
+* The default dbplyr engine no longer reports sorts that dbplyr drops. An
+  `arrange()` before a join, or before a verb that needs a subquery, does
+  not order the result unless `head()` comes in between. dbplyr warns and
+  leaves it out of the SQL, but with `include_indirect = TRUE` it still
+  added `sort` edges.
+
 * With `include_indirect = TRUE`, raw SQL inside `filter()`, `group_by()`,
   `arrange()`, or a join's `sql_on` falls back to the sqlglot engine. The R
   engine cannot see the columns in an `sql()` string and used to drop them
