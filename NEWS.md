@@ -38,8 +38,11 @@ current releases of sqlglot.
   (#7)
 
 * The sqlglot engine needs sqlglot 26.0.0 or later. Most queries failed on
-  the 23.0.0 declared before. If reticulate manages Python for you, there is
-  nothing to do.
+  the 23.0.0 declared before. The range now also ends at 30.41, the newest
+  release this version was tested on, because sqlglot changes behavior in
+  minor releases. If reticulate manages Python for you, there is nothing to
+  do. A newer sqlglot in an environment of your own still runs, with a
+  warning.
 
 ## New features
 

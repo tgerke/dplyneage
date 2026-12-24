@@ -23,3 +23,4 @@ A record is not edited after the fact except to fix errors. If a decision change
 | [0005](0005-browser-tests-with-chromote.md) | Test the rendered widget with chromote, outside `tests/testthat` | 2026-09-18 |
 | [0006](0006-bundle-coverage-and-two-bundle-ci.md) | Attribute bundle coverage through a separate source-mapped build | 2026-09-18 |
 | [0007](0007-readme-tracks-the-development-version.md) | The README tracks the development version, with a temporary CRAN note | 2026-09-18 |
+| [0010](0010-cap-sqlglot-at-the-newest-tested-release.md) | Cap sqlglot at the newest tested release, while CI installs the newest | 2026-12-24 |

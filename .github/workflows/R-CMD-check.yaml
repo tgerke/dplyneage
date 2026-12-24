@@ -40,6 +40,8 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Not held to the range in R/zzz.R, on purpose: this job shows whether
+      # the end of that range can move up
       - name: Install the newest sqlglot
         run: pip install --upgrade sqlglot
 
