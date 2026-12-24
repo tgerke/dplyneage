@@ -1,6 +1,6 @@
 {
   "name": "dplyneage-reactflow-bundle",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "React Flow bundle for dplyneage R package",
   "private": true,
   "scripts": {
@@ -10,7 +10,7 @@
     "postinstall": "patch-package --error-on-fail"
   },
   "dependencies": {
-    "@xyflow/react": "^12.10.0",
+    "@xyflow/react": "^12.12.1",
     "html-to-image": "^1.11.13",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"

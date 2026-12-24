@@ -77,8 +77,9 @@
 #'   from the backend ([dbplyr::sql_render()], dtplyr's generated
 #'   data.table call, or the rewritten duckdb SQL for duckplyr; arrow
 #'   plans have none). When a dbplyr table is handled by the sqlglot
-#'   engine instead, its database connection is used to harvest table
-#'   schemas automatically. Plain data frames are not accepted: dplyr
+#'   engine instead, table schemas come from its database connection, or
+#'   from the column names the table carries when it has no database
+#'   behind it. Plain data frames are not accepted: dplyr
 #'   executes each verb on them immediately, leaving no query tree to
 #'   read. Wrap the frame first: `dbplyr::tbl_lazy(df, name = "df")`
 #'   builds a lazy table with no database at all, which is enough for
@@ -99,15 +100,16 @@
 #' @param schema Optional table schema used by the sqlglot engine to
 #'   attribute unqualified columns to the right table and to expand
 #'   `SELECT *`: a named list mapping table names to character vectors
-#'   of column names, e.g. `list(orders = c("order_id", "amount"))`. A
-#'   typed form also works, mapping column names to type strings
+#'   of column names, e.g. `list(orders = c("order_id", "amount"))`.
+#'   Spell the names as the query does. A typed form also works, mapping
+#'   column names to type strings
 #'   (`list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))`);
 #'   the types then show as column tooltips, the same way a harvested
 #'   database schema's do. Mainly relevant for SQL strings: the R
 #'   walkers read exact provenance from the query tree, a dbplyr table
-#'   that falls back to sqlglot harvests its schema from the database
-#'   connection automatically, and duckplyr frames harvest file-reader
-#'   schemas themselves (entries given here win).
+#'   that falls back to sqlglot harvests its schema automatically, and
+#'   duckplyr frames harvest file-reader schemas themselves (entries
+#'   given here win).
 #' @param labels Optional human-readable column labels: a named list
 #'   mapping node ids to named character vectors, e.g.
 #'   `list(orders = c(amount = "Order amount in USD"))`. Node ids are
@@ -329,8 +331,12 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
   }
 
   # Convert dbplyr query to SQL if needed; the connection captured above
-  # lets us harvest the table schemas for accurate column attribution
+  # lets us harvest the table schemas for accurate column attribution, and
+  # the query tree names the columns the connection cannot list
+  known <- list()
   if (is_lazy) {
+    known <- base_table_columns(sql, con)
+    outputs <- colnames(sql)
     sql <- get_sql_from_dplyr(sql)
   }
 
@@ -348,15 +354,61 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
   }
 
   if (is.null(schema) && !is.null(con)) {
-    schema <- harvest_schema(con, sql, dialect)
+    schema <- harvest_schema(con, sql, dialect, known)
   }
 
-  # Extract lineage using sqlglot
+  # Extract lineage using sqlglot. dbplyr tables know their exact names; in
+  # a schema for raw SQL, letter case may not mean anything
+  lineage_data <- extract_lineage_from_sql(
+    sql, dialect, schema, include_indirect,
+    exact_names = is_lazy
+  )
+  if (is_lazy) {
+    lineage_data <- restore_name_case(
+      lineage_data, outputs,
+      c(known, lapply(schema, function(cols) names(cols) %||% cols))
+    )
+  }
   finalize_lineage_data(
-    extract_lineage_from_sql(sql, dialect, schema, include_indirect),
+    lineage_data,
     labels = labels, schema = schema, con = con,
     dialect = dialect, namespace = namespace
   )
+}
+
+#' Give names back the case dbplyr knows them in
+#'
+#' sqlglot compares names the way the database does, and on duckdb, SQLite,
+#' and SQL Server that means lower-casing them all. Types, labels, and the
+#' other models of a pipeline are matched by exact name, so `adlb.aval`
+#' has to become `ADLB.AVAL` again.
+#'
+#' @param outputs The query's output columns
+#' @param columns Column names of the base tables: a list of character
+#'   vectors named by table
+#' @noRd
+restore_name_case <- function(lineage_data, outputs, columns) {
+  restore <- function(name, known) {
+    if (name %in% known) {
+      return(name)
+    }
+    c(known[tolower(known) == tolower(name)], name)[[1]]
+  }
+  restore_source <- function(s) {
+    s$table <- restore(s$table, names(columns))
+    s$column_name <- restore(
+      s$column_name,
+      unlist(columns[names(columns) == s$table], use.names = FALSE)
+    )
+    s
+  }
+  lineage_data$columns <- lapply(lineage_data$columns, function(col) {
+    col$output_name <- restore(col$output_name, outputs)
+    col$sources <- lapply(col$sources, restore_source)
+    col
+  })
+  lineage_data$indirect <- lapply(lineage_data$indirect, restore_source)
+  lineage_data
 }
 
 #' Attach namespace, schema types, and merged labels to engine output
@@ -544,18 +596,21 @@ ol_namespace_from_info <- function(dialect, info) {
 #'
 #' Lists the columns of each base table referenced by the query so sqlglot
 #' can resolve unqualified columns and expand `*`, with their database
-#' types when a zero-row probe query can report them. Returns NULL if the
-#' schema cannot be determined (lineage extraction still works, with
+#' types when a zero-row probe query can report them. A table the
+#' connection cannot list takes its columns from `known`. Returns NULL if
+#' the schema cannot be determined (lineage extraction still works, with
 #' reduced attribution accuracy).
 #'
 #' @param con A DBI connection
 #' @param sql SQL query string
 #' @param dialect SQL dialect
+#' @param known Column names the dbplyr query already holds: a list of
+#'   character vectors named by table
 #' @return Named list mapping table names to named lists of column types
 #'   (or bare character vectors of columns when types are unavailable),
 #'   or NULL
 #' @keywords internal
-harvest_schema <- function(con, sql, dialect = "duckdb") {
+harvest_schema <- function(con, sql, dialect = "duckdb", known = list()) {
   if (is.null(con) || !requireNamespace("DBI", quietly = TRUE)) {
     return(NULL)
   }
@@ -585,6 +640,18 @@ harvest_schema <- function(con, sql, dialect = "duckdb") {
     }
     if (!is.null(fields)) {
       schema[[tbl$name]] <- fields
+    }
+  }
+
+  # A table stays unknown when its name does not settle its columns
+  # (dbplyr calls every unnamed table "df"), or when adding it would mix
+  # qualified and bare names, which makes sqlglot drop the whole schema
+  for (tbl in tables) {
+    if (tbl$name %in% names(schema)) next
+    columns <- unique(unname(known[names(known) == tbl$name]))
+    parts <- strsplit(c(tbl$name, names(schema)), ".", fixed = TRUE)
+    if (length(columns) == 1 && length(unique(lengths(parts))) == 1) {
+      schema[[tbl$name]] <- columns[[1]]
     }
   }
 
@@ -797,14 +864,19 @@ harvest_all_column_labels <- function(con, tables, dialect) {
 #' @param dialect SQL dialect
 #' @param schema Optional named list mapping table names to column vectors
 #' @param include_indirect Also collect filter/join/group/sort columns?
+#' @param exact_names Take a name in `schema` as it stands when the query
+#'   does not show whether it needs quotes? Otherwise it is folded the way
+#'   the database folds bare names.
 #' @return List containing tables, columns, sql, and dialect
 #' @keywords internal
 extract_lineage_from_sql <- function(sql, dialect = "duckdb", schema = NULL,
-                                     include_indirect = FALSE) {
+                                     include_indirect = FALSE,
+                                     exact_names = FALSE) {
   result <- tryCatch(
     lineage_module()$extract_lineage(
       sql,
-      dialect = dialect, schema = schema, include_indirect = include_indirect
+      dialect = dialect, schema = schema, include_indirect = include_indirect,
+      exact_names = exact_names
     ),
     error = function(e) {
       stop(

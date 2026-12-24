@@ -1,8 +1,8 @@
 diff --git a/node_modules/@xyflow/system/dist/esm/index.js b/node_modules/@xyflow/system/dist/esm/index.js
-index 173a1b0..2471af7 100644
+index f400863..0dd3e1b 100644
 --- a/node_modules/@xyflow/system/dist/esm/index.js
 +++ b/node_modules/@xyflow/system/dist/esm/index.js
-@@ -1802,6 +1802,13 @@ function updateNodeInternals(updates, nodeLookup, parentLookup, domNode, nodeOri
+@@ -1875,6 +1875,13 @@ function updateNodeInternals(updates, nodeLookup, parentLookup, domNode, nodeOri
      const changes = [];
      const style = window.getComputedStyle(viewportNode);
      const { m22: zoom } = new window.DOMMatrixReadOnly(style.transform);
@@ -16,7 +16,7 @@ index 173a1b0..2471af7 100644
      // in this array we collect nodes, that might trigger changes (like expanding parent)
      const parentExpandChildren = [];
      for (const update of updates.values()) {
-@@ -1842,8 +1849,8 @@ function updateNodeInternals(updates, nodeLookup, parentLookup, domNode, nodeOri
+@@ -1918,8 +1925,8 @@ function updateNodeInternals(updates, nodeLookup, parentLookup, domNode, nodeOri
                      ...node.internals,
                      positionAbsolute,
                      handleBounds: {

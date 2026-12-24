@@ -44,7 +44,7 @@ test_that("edges meet their handles", {
   expect_edges_on_handles(local_widget_page(rich_widget()))
 })
 
-# Regression test for srcjs/patches/@xyflow+system+0.0.74.patch: a reveal.js
+# Regression test for srcjs/patches/@xyflow+system+0.0.84.patch: a reveal.js
 # slide or zoomed iframe scales the widget from outside, which React Flow's
 # handle measurement does not account for on its own
 test_that("edges meet their handles under an ancestor CSS scale", {

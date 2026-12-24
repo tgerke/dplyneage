@@ -28,16 +28,16 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # Pin a Python with sqlglot so the lineage tests run rather than skip
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: setup-python
         with:
           python-version: '3.12'
 
       - name: Install sqlglot
-        run: pip install 'sqlglot>=23.0.0'
+        run: pip install 'sqlglot>=26.0.0'
 
       - uses: r-lib/actions/setup-pandoc@v2
 

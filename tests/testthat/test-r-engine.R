@@ -221,6 +221,52 @@ test_that("window ordering emits indirect sort edges with fan-out", {
   )
 })
 
+test_that("a window frame makes plain aggregates order by window_order()", {
+  skip_if_no_r_engine()
+
+  lineage <- orders_lf() |>
+    dplyr::group_by(customer_id) |>
+    dbplyr::window_order(order_date) |>
+    dbplyr::window_frame(-2, 0) |>
+    dplyr::transmute(
+      recent = sum(amount, na.rm = TRUE),
+      # renders without ORDER BY even here
+      items = dplyr::n_distinct(order_id)
+    ) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "orders.amount -> recent [aggregation]",
+    "orders.customer_id -> customer_id [identity]",
+    "orders.customer_id -> items [aggregation]",
+    "orders.customer_id -> recent [aggregation]",
+    "orders.order_date -> customer_id [sort]",
+    "orders.order_date -> items [sort]",
+    "orders.order_date -> recent [aggregation]",
+    "orders.order_id -> items [aggregation]"
+  ))
+})
+
+test_that("str_flatten() orders by window_order() without a frame", {
+  skip_if_no_r_engine()
+
+  lineage <- dbplyr::lazy_frame(
+    g = 1L, x = "a", ts = 1L,
+    con = dbplyr::simulate_postgres(), .name = "events"
+  ) |>
+    dplyr::group_by(g) |>
+    dbplyr::window_order(ts) |>
+    dplyr::transmute(path = str_flatten(x, ",")) |>
+    extract_lineage(engine = "r")
+
+  expect_edges(lineage, c(
+    "events.g -> g",
+    "events.g -> path",
+    "events.ts -> path",
+    "events.x -> path"
+  ))
+})
+
 test_that("rank functions with an argument order by the argument", {
   skip_if_no_r_engine()
 
@@ -414,6 +460,22 @@ test_that("edges are classified and labeled from their expressions", {
   ))]]
   expect_identical(raw$label, "sum(amount, na.rm = TRUE)")
   expect_true(raw$animated)
+})
+
+test_that("anyNA(), cor(), and cov() classify as aggregations", {
+  skip_if_no_r_engine()
+
+  lineage <- dbplyr::lazy_frame(
+    x = 1, y = 1,
+    con = dbplyr::simulate_postgres(), .name = "points"
+  ) |>
+    dplyr::summarise(gaps = anyNA(x), r = cor(x, y), s = cov(x, y)) |>
+    extract_lineage(engine = "r")
+
+  expect_identical(
+    unique(lineage_edges(lineage)$transformation),
+    "aggregation"
+  )
 })
 
 test_that("renames stay identity; selecting a computed column keeps its type", {
@@ -619,6 +681,60 @@ test_that("semi join match columns from the filter table appear indirectly", {
   expect_in("orders", node_ids(lineage))
 })
 
+test_that("a filter after a join traces to the table each column came from", {
+  skip_if_no_r_engine()
+
+  regions <- dbplyr::lazy_frame(
+    customer_id = 1L, region = "a", amount = 1,
+    .name = "regions"
+  )
+
+  lineage <- orders_lf() |>
+    dplyr::left_join(regions, by = "customer_id") |>
+    dplyr::filter(amount.y > 1, region == "a") |>
+    dplyr::transmute(order_id) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "orders.customer_id -> order_id [join]",
+    "orders.order_id -> order_id [identity]",
+    "regions.amount -> order_id [filter]",
+    "regions.customer_id -> order_id [join]",
+    "regions.region -> order_id [filter]"
+  ))
+
+  # The second join renames the filtered column to amount.x
+  lineage <- customers_lf() |>
+    dplyr::inner_join(orders_lf(), by = "customer_id") |>
+    dplyr::filter(amount > 1) |>
+    dplyr::left_join(regions, by = "customer_id") |>
+    dplyr::transmute(first_name) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+
+  edges <- lineage_edges(lineage)
+  filters <- edges[edges$transformation == "filter", ]
+  expect_identical(filters$source_table, "orders")
+  expect_identical(filters$source_column, "amount")
+})
+
+test_that("a filter on a semi or anti join's match table appears indirectly", {
+  skip_if_no_r_engine()
+
+  for (join in list(dplyr::semi_join, dplyr::anti_join)) {
+    lineage <- customers_lf() |>
+      join(dplyr::filter(orders_lf(), amount > 1), by = "customer_id") |>
+      dplyr::transmute(first_name) |>
+      extract_lineage(engine = "r", include_indirect = TRUE)
+
+    expect_identical(edge_kind_set(lineage), c(
+      "customers.customer_id -> first_name [join]",
+      "customers.first_name -> first_name [identity]",
+      "orders.amount -> first_name [filter]",
+      "orders.customer_id -> first_name [join]"
+    ))
+  }
+})
+
 test_that("filters after summarise resolve through the aggregate", {
   skip_if_no_r_engine()
 
@@ -661,6 +777,22 @@ test_that("raw SQL in filter/arrange falls back only under include_indirect", {
       extract_lineage(engine = "r", include_indirect = TRUE),
     class = "dplyneage_unsupported_lineage"
   )
+})
+
+test_that("raw SQL join conditions fall back only under include_indirect", {
+  skip_if_no_r_engine()
+
+  for (join in list(dplyr::left_join, dplyr::full_join, dplyr::semi_join)) {
+    joined <- customers_lf() |>
+      join(orders_lf(), sql_on = "LHS.customer_id = RHS.customer_id")
+
+    lineage <- extract_lineage(joined, engine = "r")
+    expect_identical(lineage$metadata$engine, "r")
+    expect_error(
+      extract_lineage(joined, engine = "r", include_indirect = TRUE),
+      class = "dplyneage_unsupported_lineage"
+    )
+  }
 })
 
 test_that("dialect is inferred from the connection when NULL", {

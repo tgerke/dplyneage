@@ -23,8 +23,9 @@ from their query tree; the query text recorded in \code{metadata} comes
 from the backend (\code{\link[dbplyr:sql_render]{dbplyr::sql_render()}}, dtplyr's generated
 data.table call, or the rewritten duckdb SQL for duckplyr; arrow
 plans have none). When a dbplyr table is handled by the sqlglot
-engine instead, its database connection is used to harvest table
-schemas automatically. Plain data frames are not accepted: dplyr
+engine instead, table schemas come from its database connection, or
+from the column names the table carries when it has no database
+behind it. Plain data frames are not accepted: dplyr
 executes each verb on them immediately, leaving no query tree to
 read. Wrap the frame first: \code{dbplyr::tbl_lazy(df, name = "df")}
 builds a lazy table with no database at all, which is enough for
@@ -46,15 +47,16 @@ metadata but changes nothing about the analysis.}
 \item{schema}{Optional table schema used by the sqlglot engine to
 attribute unqualified columns to the right table and to expand
 \verb{SELECT *}: a named list mapping table names to character vectors
-of column names, e.g. \code{list(orders = c("order_id", "amount"))}. A
-typed form also works, mapping column names to type strings
+of column names, e.g. \code{list(orders = c("order_id", "amount"))}.
+Spell the names as the query does. A typed form also works, mapping
+column names to type strings
 (\code{list(orders = c(order_id = "INTEGER", amount = "DOUBLE"))});
 the types then show as column tooltips, the same way a harvested
 database schema's do. Mainly relevant for SQL strings: the R
 walkers read exact provenance from the query tree, a dbplyr table
-that falls back to sqlglot harvests its schema from the database
-connection automatically, and duckplyr frames harvest file-reader
-schemas themselves (entries given here win).}
+that falls back to sqlglot harvests its schema automatically, and
+duckplyr frames harvest file-reader schemas themselves (entries
+given here win).}
 
 \item{labels}{Optional human-readable column labels: a named list
 mapping node ids to named character vectors, e.g.

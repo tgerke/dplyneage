@@ -191,6 +191,14 @@ check_indirect_raw_sql <- function(collector, exprs, verb) {
   invisible(NULL)
 }
 
+#' Refuse a join condition written as raw SQL (`sql_on`), likewise
+#' @noRd
+check_join_raw_sql <- function(collector, by) {
+  if (length(by$on) > 0) {
+    check_indirect_raw_sql(collector, list(by$on), "`sql_on`")
+  }
+}
+
 #' Drop duplicate (table, column, kind) triples
 #' @noRd
 dedupe_indirect <- function(sources) {
@@ -302,7 +310,8 @@ lineage_walk.lazy_base_values_query <- function(qry, con, collector = NULL) {
 # edges for styling, so the list need not be exhaustive
 r_aggregate_funs <- c(
   "sum", "min", "max", "mean", "median", "sd", "var", "n", "n_distinct",
-  "count", "first", "last", "any", "all", "quantile", "str_flatten"
+  "count", "first", "last", "any", "all", "quantile", "str_flatten",
+  "anyNA", "cor", "cov", "prod"
 )
 
 #' Classify a non-passthrough select expression for edge styling
@@ -348,8 +357,12 @@ r_rank_funs <- c(
 # unless an order_by = argument overrides it
 r_order_consuming_funs <- c(
   "lag", "lead", "first", "last", "nth", "cumsum", "cummean", "cummax",
-  "cummin"
+  "cummin", "str_flatten"
 )
+
+# The remaining window functions order by that state only once
+# window_frame() is set, except for these, which never do
+r_unordered_funs <- c("n_distinct", "quantile")
 
 #' How an expression's window calls consume partition and ordering
 #'
@@ -360,9 +373,11 @@ r_order_consuming_funs <- c(
 #' call orders by through its own arguments — `min_rank(x)`,
 #' `ntile(x, n)`, `lag(x, order_by = y)`, or the inline `order_by(o, )`
 #' wrapper — which reach OVER (ORDER BY ...) without being node state.
-#' Rendering rules verified against dbplyr 2.6.
+#' `framed` says whether the node has a window_frame(). Rendering rules
+#' verified against dbplyr 2.6.
 #' @noRd
-analyze_window_calls <- function(e, window_funs, order_overridden = FALSE) {
+analyze_window_calls <- function(e, window_funs, order_overridden = FALSE,
+                                 framed = FALSE) {
   out <- list(
     windowed = FALSE,
     uses_order_vars = FALSE,
@@ -381,7 +396,7 @@ analyze_window_calls <- function(e, window_funs, order_overridden = FALSE) {
   arg_names <- names(args) %||% rep("", length(args))
 
   merge_sub <- function(a, overridden) {
-    sub <- analyze_window_calls(a, window_funs, overridden)
+    sub <- analyze_window_calls(a, window_funs, overridden, framed)
     out$windowed <<- out$windowed || sub$windowed
     out$uses_order_vars <<- out$uses_order_vars || sub$uses_order_vars
     out$order_arg_vars <<- c(out$order_arg_vars, sub$order_arg_vars)
@@ -411,7 +426,10 @@ analyze_window_calls <- function(e, window_funs, order_overridden = FALSE) {
         args[[which(arg_names == "")[[1]]]]
       }
       out$order_arg_vars <- all.vars(x_arg)
-    } else if (fn_name %in% r_order_consuming_funs) {
+    } else if (
+      fn_name %in% r_order_consuming_funs ||
+        (framed && !fn_name %in% r_unordered_funs)
+    ) {
       if ("order_by" %in% arg_names) {
         out$order_arg_vars <- all.vars(args[["order_by"]])
       } else {
@@ -484,6 +502,9 @@ lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
   ov_at <- function(i) {
     if (length(node_ov) >= i) node_ov[[i]] %||% list() else list()
   }
+  framed_at <- function(i) {
+    length(sel$frame) >= i && !is.null(sel$frame[[i]])
+  }
   has_window_state <- any(lengths(node_gv) > 0) || any(lengths(node_ov) > 0)
   win_funs <- if (has_window_state || collecting(collector)) {
     window_fun_names(con)
@@ -507,7 +528,7 @@ lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
     }
     vars <- intersect(all.vars(e), names(inner))
     if (!is.null(win_funs)) {
-      win <- analyze_window_calls(e, win_funs)
+      win <- analyze_window_calls(e, win_funs, framed = framed_at(i))
       if (win$windowed) {
         # Partition and ordering columns are part of the rendered OVER
         # clause, so they are direct sources of the windowed column,
@@ -542,6 +563,7 @@ lineage_walk.lazy_multi_join_query <- function(qry, con, collector = NULL) {
   if (collecting(collector)) {
     for (j in seq_len(nrow(qry$joins))) {
       by <- qry$joins$by[[j]]
+      check_join_raw_sql(collector, by)
       x_ids <- qry$joins$by_x_table_id[[j]]
       for (k in seq_along(by$x)) {
         xt <- if (length(x_ids) >= k) x_ids[[k]] else 1L
@@ -556,6 +578,10 @@ lineage_walk.lazy_multi_join_query <- function(qry, con, collector = NULL) {
   for (i in seq_len(nrow(vars))) {
     cols[[i]] <- tables[[vars$table[[i]]]][[vars$var[[i]]]]
   }
+  # dbplyr 2.6 keeps a filter() that follows the join on the join node,
+  # written in terms of the joined columns
+  check_indirect_raw_sql(collector, qry$where, "filter()")
+  note_indirect(collector, "filter", all_expr_vars(qry$where), cols)
   cols
 }
 
@@ -565,6 +591,7 @@ lineage_walk.lazy_multi_join_query <- function(qry, con, collector = NULL) {
 lineage_walk.lazy_rf_join_query <- function(qry, con, collector = NULL) {
   xm <- lineage_walk(qry$x, con, collector)
   ym <- lineage_walk(qry$y, con, collector)
+  check_join_raw_sql(collector, qry$by)
   note_indirect(collector, "join", qry$by$x, xm)
   note_indirect(collector, "join", qry$by$y, ym)
   vars <- qry$vars
@@ -596,8 +623,13 @@ lineage_walk.lazy_rf_join_query <- function(qry, con, collector = NULL) {
 lineage_walk.lazy_semi_join_query <- function(qry, con, collector = NULL) {
   inner <- lineage_walk(qry$x, con, collector)
   if (collecting(collector)) {
+    y_cols <- lineage_walk(qry$y, con, collector)
+    check_join_raw_sql(collector, qry$by)
     note_indirect(collector, "join", qry$by$x, inner)
-    note_indirect(collector, "join", qry$by$y, lineage_walk(qry$y, con, collector))
+    note_indirect(collector, "join", qry$by$y, y_cols)
+    # dbplyr moves a filter() on y onto this node
+    check_indirect_raw_sql(collector, qry$where, "filter()")
+    note_indirect(collector, "filter", all_expr_vars(qry$where), y_cols)
   }
   vars <- qry$vars
   cols <- vector("list", nrow(vars))
@@ -628,6 +660,42 @@ lineage_walk.lazy_set_op_query <- function(qry, con, collector = NULL) {
   merge_column_maps(
     lineage_walk(qry$x, con, collector),
     lineage_walk(qry$y, con, collector)
+  )
+}
+
+#' Columns a lazy query already knows for its base tables
+#'
+#' dbplyr stores a table's column names when the table is made, so they are
+#' in the tree even where the connection cannot list them, as on the
+#' simulate_*() connections. The walker names the tables, which keeps the
+#' names equal to the ones the sqlglot engine reads from the rendered SQL.
+#'
+#' @param qry A dbplyr lazy table, or one of its `lazy_query` nodes
+#' @param con The remote connection, used to unquote table paths
+#' @return List of column name vectors named by table, one per reference
+#'   to a base table, so a table that is used twice appears twice
+#' @noRd
+base_table_columns <- function(qry, con) {
+  # The later branches of a union are whole lazy tables
+  if (inherits(qry, "tbl_lazy")) {
+    qry <- qry$lazy_query
+  }
+  if (!inherits(qry, "lazy_query")) {
+    return(list())
+  }
+  if (!inherits(qry, "lazy_base_query")) {
+    inputs <- c(list(qry$x, qry$y), qry$joins$table, qry$unions$table)
+    return(do.call(c, lapply(inputs, base_table_columns, con = con)))
+  }
+  # Raw SQL has no name to give, and copy_inline() values have no sources
+  cols <- tryCatch(
+    lineage_walk(qry, con),
+    dplyneage_unsupported_lineage = function(cnd) list()
+  )
+  sources <- unlist(lapply(unname(cols), `[[`, "sources"), recursive = FALSE)
+  split(
+    vapply(sources, `[[`, character(1), "column_name"),
+    vapply(sources, `[[`, character(1), "table")
   )
 }
 

@@ -313,6 +313,22 @@ test_that("compute() frames read from the materialized temp table", {
     paste0(temp, ".z -> z"),
     paste0(temp, ".z -> w")
   ))
+  temp_node <- Filter(function(n) n$id == temp, lineage$nodes)[[1]]
+  expect_identical(temp_node$data$columnTypes$z, "DOUBLE")
+})
+
+test_that("duckdb 2.0's SQL spelling is rewritten to the 1.x form", {
+  rewritten <- rewrite_duckplyr_sql(paste(
+    "SELECT \"+\"(x, CAST(1.0 AS DOUBLE)) AS y, lag(x, CAST(1 AS BIGINT)) AS p,",
+    "CAST(x AS DOUBLE) AS z FROM \"temp\".main.duckplyr_ab12"
+  ))
+  expect_identical(
+    rewritten$sql,
+    paste(
+      "SELECT \"+\"(x, 1.0) AS y, lag(x, 1) AS p,",
+      "CAST(x AS DOUBLE) AS z FROM duckplyr_ab12"
+    )
+  )
 })
 
 test_that("both prudence modes extract", {
@@ -435,6 +451,26 @@ test_that("filters before and after a mutate resolve to real columns", {
     "df.x -> g"
   ))
   expect_identical(node_columns(after, "df"), c("g", "x"))
+})
+
+test_that("verbs that keep every column can follow one another", {
+  skip_if_no_duckplyr_engine()
+
+  # Each of these wraps the one before in another SELECT *
+  lineage <- points_ddt() |>
+    dplyr::filter(x > 1) |>
+    dplyr::arrange(g) |>
+    dplyr::mutate(z = x + 1) |>
+    extract_lineage(include_indirect = TRUE)
+
+  expect_identical(edge_kind_set(lineage), c(
+    "df.g -> g [identity]",
+    "df.g -> x [sort]",
+    "df.g -> z [sort]",
+    "df.x -> g [filter]",
+    "df.x -> x [identity]",
+    "df.x -> z [transformation]"
+  ))
 })
 
 test_that("renames applied to the frame's names map onto the relation", {

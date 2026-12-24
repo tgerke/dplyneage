@@ -65,7 +65,7 @@ CI does all of this in `.github/workflows/test-coverage.yaml` and uploads the un
 
 - React 18.2.0
 - ReactDOM 18.2.0  
-- @xyflow/react (React Flow) 12.10.0
+- @xyflow/react (React Flow) 12.12.1
 - React Flow CSS styles (injected automatically)
 
 The bundle exposes everything via `window.ReactFlowBundle` for use by htmlwidgets.

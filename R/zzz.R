@@ -10,7 +10,7 @@
   # bundled lineage module with delay_load so Python does not initialize
   # until lineage extraction is first used
   if (reticulate_available()) {
-    reticulate::py_require("sqlglot>=23.0.0")
+    reticulate::py_require("sqlglot>=26.0.0")
     .dplyneage$lineage <- reticulate::import_from_path(
       "dplyneage_lineage",
       path = system.file("python", package = pkgname),
@@ -39,7 +39,7 @@ lineage_module <- function() {
         call. = FALSE
       )
     }
-    reticulate::py_require("sqlglot>=23.0.0")
+    reticulate::py_require("sqlglot>=26.0.0")
     .dplyneage$lineage <- reticulate::import_from_path(
       "dplyneage_lineage",
       path = system.file("python", package = "dplyneage"),

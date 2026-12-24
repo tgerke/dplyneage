@@ -434,6 +434,437 @@ test_that("schema-qualified tables harvest their own comments", {
   expect_identical(stg$data$columnLabels, list(amount = "Staging comment"))
 })
 
+# --- simulated tables --------------------------------------------------
+
+# No database behind them: the connection cannot list a table's columns,
+# but dbplyr knows them
+orders_sim <- function(con = NULL) {
+  dbplyr::tbl_lazy(data.frame(id = 1, amount = 2), con = con, name = "orders")
+}
+customers_sim <- function(con = NULL) {
+  dbplyr::tbl_lazy(data.frame(id = 1, name = "a"), con = con, name = "customers")
+}
+
+expect_engines_agree <- function(query, label, include_indirect = FALSE) {
+  r_lineage <- extract_lineage(
+    query,
+    engine = "r", include_indirect = include_indirect
+  )
+  expect_no_warning(
+    sqlglot_lineage <- extract_lineage(
+      query,
+      engine = "sqlglot", include_indirect = include_indirect
+    )
+  )
+  expect_identical(
+    edge_kind_set(sqlglot_lineage), edge_kind_set(r_lineage),
+    label = label
+  )
+  expect_identical(
+    node_ids(sqlglot_lineage), node_ids(r_lineage),
+    label = label
+  )
+}
+
+test_that("the sqlglot engine uses the columns a simulated table knows", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  expect_no_warning(
+    filtered <- orders_sim() |>
+      dplyr::filter(amount > 1) |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(filtered, c(
+    "orders.id -> id",
+    "orders.amount -> amount"
+  ))
+
+  expect_no_warning(
+    computed <- orders_sim() |>
+      dplyr::filter(amount > 1) |>
+      dplyr::mutate(double = amount * 2) |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(computed, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.amount -> double"
+  ))
+
+  expect_no_warning(
+    joined <- orders_sim() |>
+      dplyr::left_join(customers_sim(), by = "id") |>
+      extract_lineage(engine = "sqlglot")
+  )
+  expect_edges(joined, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "customers.name -> name"
+  ))
+})
+
+test_that("the engines agree on simulated tables", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  orders <- orders_sim()
+  customers <- customers_sim()
+  refunds <- dbplyr::tbl_lazy(data.frame(id = 1, amount = 2), name = "refunds")
+
+  # One shape per kind of query node, since each keeps its tables in a
+  # different place
+  queries <- list(
+    bare = orders,
+    filtered = dplyr::filter(orders, amount > 1),
+    filtered_mutate = orders |>
+      dplyr::filter(amount > 1) |>
+      dplyr::mutate(double = amount * 2),
+    left_join = dplyr::left_join(orders, customers, by = "id"),
+    three_way_join = orders |>
+      dplyr::left_join(customers, by = "id") |>
+      dplyr::left_join(refunds, by = "id"),
+    join_of_filtered = dplyr::filter(orders, amount > 1) |>
+      dplyr::left_join(dplyr::filter(customers, name != "z"), by = "id"),
+    right_join = dplyr::right_join(orders, customers, by = "id"),
+    full_join = dplyr::full_join(orders, customers, by = "id"),
+    unioned = orders |>
+      dplyr::union_all(refunds) |>
+      dplyr::union_all(dplyr::filter(orders, amount > 1)),
+    set_difference = dplyr::setdiff(orders, refunds)
+  )
+
+  for (nm in names(queries)) {
+    expect_engines_agree(queries[[nm]], nm)
+    expect_engines_agree(
+      queries[[nm]], paste(nm, "(indirect)"),
+      include_indirect = TRUE
+    )
+  }
+  # Direct edges only: semi_join() renders as WHERE EXISTS, so sqlglot
+  # calls its keys filters where the R engine calls them joins
+  expect_engines_agree(
+    dplyr::semi_join(orders, customers, by = "id"), "semi_join"
+  )
+})
+
+test_that("simulated tables trace on backends that quote names differently", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    mssql = dbplyr::simulate_mssql(),
+    mysql = dbplyr::simulate_mysql(),
+    sqlite = dbplyr::simulate_sqlite()
+  )
+  for (nm in names(backends)) {
+    orders_sim(backends[[nm]]) |>
+      dplyr::filter(amount > 1) |>
+      dplyr::right_join(customers_sim(backends[[nm]]), by = "id") |>
+      expect_engines_agree(nm)
+  }
+})
+
+test_that("plain and schema-qualified simulated tables trace together", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  regions <- dbplyr::tbl_lazy(
+    data.frame(id = 1, region = "a"),
+    name = dbplyr::in_schema("stg", "regions")
+  )
+  expect_engines_agree(dplyr::filter(regions, id > 0), "qualified")
+  expect_engines_agree(
+    dplyr::left_join(orders_sim(), regions, by = "id"),
+    "plain and qualified"
+  )
+})
+
+test_that("a schema argument wins over a simulated table's own columns", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  lineage <- orders_sim() |>
+    dplyr::filter(amount > 1) |>
+    extract_lineage(
+      engine = "sqlglot",
+      schema = list(orders = c("id", "amount", "status"))
+    )
+  expect_edges(lineage, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.status -> status"
+  ))
+})
+
+test_that("simulated tables whose columns are unknown still warn", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # dbplyr knows what the raw query returns, not what is in raw_orders
+  raw_sql <- dplyr::tbl(
+    dbplyr::simulate_dbi(),
+    dbplyr::sql("SELECT * FROM raw_orders"),
+    vars = c("id", "amount")
+  )
+  expect_warning(
+    extract_lineage(raw_sql, engine = "sqlglot"),
+    "no schema is available to expand it"
+  )
+
+  # Unnamed frames are all called "df", so the SQL reads one table twice
+  same_name <- dplyr::left_join(
+    dbplyr::lazy_frame(id = 1, amount = 2),
+    dbplyr::lazy_frame(id = 1, name = "a"),
+    by = "id"
+  )
+  expect_warning(
+    extract_lineage(same_name, engine = "sqlglot"),
+    "no schema is available to expand it"
+  )
+})
+
+test_that("harvest_schema() asks the connection before the query tree", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+
+  schema <- harvest_schema(
+    con,
+    "SELECT * FROM orders JOIN archive USING (order_id)",
+    known = list(orders = "stale", archive = c("order_id", "note"))
+  )
+  expect_identical(schema$orders$amount, "numeric")
+  expect_null(schema$orders$stale)
+  expect_identical(schema$archive, c("order_id", "note"))
+})
+
+test_that("the sqlglot fallback keeps a simulated table's other columns", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  query <- orders_sim() |>
+    dplyr::filter(amount > 1) |>
+    dplyr::mutate(double = dbplyr::sql("amount * 2"))
+
+  expect_no_warning(
+    expect_message(
+      lineage <- extract_lineage(query),
+      "Falling back to the sqlglot engine"
+    )
+  )
+  expect_identical(lineage$metadata$engine, "sqlglot")
+  expect_edges(lineage, c(
+    "orders.id -> id",
+    "orders.amount -> amount",
+    "orders.amount -> double"
+  ))
+})
+
+# --- letter case ------------------------------------------------------
+
+test_that("the engines agree whatever case names are in", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # postgres folds bare names to lower case, snowflake and oracle to upper;
+  # case always matters to mysql and never to the last two
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    snowflake = dbplyr::simulate_snowflake(),
+    oracle = dbplyr::simulate_oracle(),
+    mysql = dbplyr::simulate_mysql(),
+    mssql = dbplyr::simulate_mssql(),
+    sqlite = dbplyr::simulate_sqlite()
+  )
+  cases <- list(lower = tolower, upper = toupper, mixed = tools::toTitleCase)
+  # Tables and columns vary separately, because clinical data often has
+  # USUBJID in a table called dm
+  grid <- expand.grid(
+    columns = names(cases), tables = names(cases), backend = names(backends),
+    stringsAsFactors = FALSE
+  )
+
+  for (i in seq_len(nrow(grid))) {
+    column_case <- cases[[grid$columns[i]]]
+    table_case <- cases[[grid$tables[i]]]
+    sim <- function(table, columns) {
+      dbplyr::tbl_lazy(
+        stats::setNames(data.frame(1, 2), column_case(columns)),
+        con = backends[[grid$backend[i]]], name = table_case(table)
+      )
+    }
+    age <- as.name(column_case("age"))
+    query <- sim("dm", c("usubjid", "age")) |>
+      dplyr::filter(!!age > 65) |>
+      dplyr::mutate(!!column_case("double") := !!age * 2) |>
+      dplyr::left_join(
+        sim("adlb", c("usubjid", "aval")),
+        by = column_case("usubjid")
+      )
+    expect_engines_agree(
+      query,
+      sprintf(
+        "%s, %s table, %s columns",
+        grid$backend[i], grid$tables[i], grid$columns[i]
+      ),
+      include_indirect = TRUE
+    )
+  }
+})
+
+test_that("upper-case tables keep their names, types, and comments", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbExecute(con, "COMMENT ON COLUMN ADLB.AVAL IS 'Analysis value'")
+
+  lineage <- dplyr::tbl(con, "ADLB") |>
+    dplyr::mutate(DOUBLE = AVAL * 2) |>
+    dplyr::filter(DOUBLE > 1) |>
+    extract_lineage(engine = "sqlglot")
+
+  expect_edges(lineage, c(
+    "ADLB.USUBJID -> USUBJID",
+    "ADLB.AVAL -> AVAL",
+    "ADLB.AVAL -> DOUBLE"
+  ))
+  edges <- lineage_edges(lineage)
+  expect_match(edges$expression[edges$target_column == "DOUBLE"], "AVAL")
+  adlb <- Filter(function(n) n$id == "ADLB", lineage$nodes)[[1]]
+  expect_identical(adlb$data$columnTypes$AVAL, "numeric")
+  expect_identical(adlb$data$columnLabels, list(AVAL = "Analysis value"))
+})
+
+test_that("names that differ only in case stay apart", {
+  skip_if_no_db_stack()
+  skip_if_no_r_engine()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbWriteTable(con, "adsl", data.frame(usubjid = "a", AGE = 65))
+  adlb <- dplyr::tbl(con, "ADLB")
+
+  adlb |>
+    dplyr::left_join(dplyr::tbl(con, "adsl"), by = c(USUBJID = "usubjid")) |>
+    expect_engines_agree("join", include_indirect = TRUE)
+  adlb |>
+    dplyr::mutate(DOUBLE = AVAL * 2) |>
+    dplyr::rename_with(tolower) |>
+    dplyr::filter(double > 1) |>
+    expect_engines_agree("rename_with", include_indirect = TRUE)
+})
+
+test_that("a name keeps its spelling when another differs only in case", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    snowflake = dbplyr::simulate_snowflake()
+  )
+  for (backend in names(backends)) {
+    sim <- function(table, columns) {
+      dbplyr::tbl_lazy(
+        stats::setNames(data.frame(1, 2), columns),
+        con = backends[[backend]], name = table
+      )
+    }
+    upper <- sim("ADLB", c("USUBJID", "AVAL"))
+    lower <- sim("vs", c("usubjid", "aval"))
+    queries <- list(
+      upper_first = dplyr::left_join(upper, lower, by = c(USUBJID = "usubjid")),
+      lower_first = dplyr::left_join(lower, upper, by = c(usubjid = "USUBJID")),
+      no_names_mentioned = dplyr::cross_join(upper, lower),
+      lower_added = dplyr::mutate(upper, aval = 1),
+      upper_added = dplyr::mutate(lower, AVAL = 1),
+      one_table = sim("vs", c("AVAL", "aval")) |>
+        dplyr::mutate(double = aval * 2) |>
+        dplyr::filter(double > 1)
+    )
+    for (query in names(queries)) {
+      expect_engines_agree(
+        queries[[query]], paste(backend, query),
+        include_indirect = TRUE
+      )
+    }
+  }
+})
+
+test_that("raw SQL finds a column spelled in another case", {
+  skip_if_no_db_stack()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+
+  fragment <- dplyr::tbl(con, "ADLB") |>
+    dplyr::transmute(DOUBLE = dbplyr::sql("aval * 2"))
+  expect_edges(
+    extract_lineage(fragment, engine = "sqlglot"),
+    "ADLB.AVAL -> DOUBLE"
+  )
+
+  whole_query <- dplyr::tbl(con, dbplyr::sql("SELECT aval FROM ADLB")) |>
+    dplyr::mutate(DOUBLE = AVAL * 2)
+  expect_edges(
+    extract_lineage(whole_query, engine = "sqlglot"),
+    c("ADLB.AVAL -> AVAL", "ADLB.AVAL -> DOUBLE")
+  )
+
+  # A bare name means the upper-case column on snowflake, and only there
+  bare <- dbplyr::tbl_lazy(
+    data.frame(ID = 1, AMOUNT = 2),
+    con = dbplyr::simulate_snowflake(), name = "ORDERS"
+  ) |>
+    dplyr::transmute(DOUBLE = dbplyr::sql("amount * 2"))
+  expect_edges(
+    extract_lineage(bare, engine = "sqlglot"),
+    "ORDERS.AMOUNT -> DOUBLE"
+  )
+})
+
+test_that("a schema argument may spell a table's bare names in any case", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  lineage <- dbplyr::tbl_lazy(
+    data.frame(ID = 1, AMOUNT = 2),
+    con = dbplyr::simulate_snowflake(), name = "ORDERS"
+  ) |>
+    dplyr::filter(AMOUNT > 1) |>
+    extract_lineage(
+      engine = "sqlglot",
+      schema = list(orders = c("id", "amount", "status"))
+    )
+  expect_edges(lineage, c(
+    "ORDERS.ID -> ID",
+    "ORDERS.AMOUNT -> AMOUNT",
+    "ORDERS.STATUS -> STATUS"
+  ))
+})
+
+test_that("upper-case models connect when they need different engines", {
+  skip_if_no_db_stack()
+  skip_if_no_r_engine()
+  con <- local_duckdb()
+  DBI::dbWriteTable(con, "ADLB", data.frame(USUBJID = "a", AVAL = 1))
+  DBI::dbWriteTable(con, "SILVER", data.frame(USUBJID = "a", DOUBLE = 2))
+
+  # Only the first model has raw SQL, so only it goes to sqlglot
+  expect_no_warning(
+    suppressMessages(lineage <- extract_lineage(list(
+      SILVER = dplyr::tbl(con, "ADLB") |>
+        dplyr::transmute(USUBJID, DOUBLE = dbplyr::sql("AVAL * 2")),
+      GOLD = dplyr::tbl(con, "SILVER") |>
+        dplyr::transmute(HIGH = DOUBLE > 1)
+    )))
+  )
+  expect_edges(lineage, c(
+    "ADLB.USUBJID -> USUBJID",
+    "ADLB.AVAL -> DOUBLE",
+    "SILVER.DOUBLE -> HIGH"
+  ))
+  expect_identical(node_columns(lineage, "SILVER"), c("DOUBLE", "USUBJID"))
+})
+
 # --- mutate family ----------------------------------------------------
 
 test_that("the sqlglot engine matches the mutate-family expectations", {
@@ -446,6 +877,69 @@ test_that("the sqlglot engine matches the mutate-family expectations", {
   run_mutate_shapes(
     engine = "sqlglot",
     input = function(df) dplyr::tbl(con, "df"),
+    extract = function(x, ii) {
+      extract_lineage(x, engine = "sqlglot", include_indirect = ii)
+    }
+  )
+})
+
+# --- shared windows ---------------------------------------------------
+
+# Postgres, MySQL, SQLite, and Spark get `OVER win1` and a WINDOW clause
+# from dbplyr when two expressions share a window. duckdb does not
+
+test_that("the engines agree on windows that dbplyr names", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+  testthat::skip_if_not_installed("RSQLite")
+  testthat::skip_if_not_installed("withr")
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  withr::defer(DBI::dbDisconnect(con))
+  DBI::dbWriteTable(con, "df", mutate_df())
+  simulated <- function(con) {
+    dbplyr::tbl_lazy(mutate_df(), con = con, name = "df")
+  }
+  tables <- list(
+    sqlite = dplyr::tbl(con, "df"),
+    postgres = simulated(dbplyr::simulate_postgres()),
+    mysql = simulated(dbplyr::simulate_mysql()),
+    spark = simulated(dbplyr::simulate_spark_sql())
+  )
+  for (nm in names(tables)) {
+    shared <- tables[[nm]] |>
+      dplyr::group_by(g) |>
+      dplyr::mutate(
+        sa = sum(a, na.rm = TRUE),
+        sb = sum(b, na.rm = TRUE)
+      )
+    expect_match(
+      as.character(dbplyr::sql_render(shared)), "WINDOW",
+      fixed = TRUE, label = nm
+    )
+    # The outer query has a win1 of its own
+    nested <- shared |>
+      dplyr::group_by(c) |>
+      dplyr::mutate(
+        ma = max(sa, na.rm = TRUE),
+        mb = max(sb, na.rm = TRUE)
+      )
+    for (ii in c(FALSE, TRUE)) {
+      expect_engines_agree(shared, paste(nm, "shared"), include_indirect = ii)
+      expect_engines_agree(nested, paste(nm, "nested"), include_indirect = ii)
+    }
+  }
+})
+
+test_that("the mutate family traces on a backend that names shared windows", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  run_mutate_shapes(
+    engine = "sqlglot",
+    input = function(df) {
+      dbplyr::tbl_lazy(df, con = dbplyr::simulate_postgres(), name = "df")
+    },
     extract = function(x, ii) {
       extract_lineage(x, engine = "sqlglot", include_indirect = ii)
     }

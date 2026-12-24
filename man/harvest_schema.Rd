@@ -4,7 +4,7 @@
 \alias{harvest_schema}
 \title{Harvest table schemas from a database connection}
 \usage{
-harvest_schema(con, sql, dialect = "duckdb")
+harvest_schema(con, sql, dialect = "duckdb", known = list())
 }
 \arguments{
 \item{con}{A DBI connection}
@@ -12,6 +12,9 @@ harvest_schema(con, sql, dialect = "duckdb")
 \item{sql}{SQL query string}
 
 \item{dialect}{SQL dialect}
+
+\item{known}{Column names the dbplyr query already holds: a list of
+character vectors named by table}
 }
 \value{
 Named list mapping table names to named lists of column types
@@ -21,8 +24,9 @@ or NULL
 \description{
 Lists the columns of each base table referenced by the query so sqlglot
 can resolve unqualified columns and expand \code{*}, with their database
-types when a zero-row probe query can report them. Returns NULL if the
-schema cannot be determined (lineage extraction still works, with
+types when a zero-row probe query can report them. A table the
+connection cannot list takes its columns from \code{known}. Returns NULL if
+the schema cannot be determined (lineage extraction still works, with
 reduced attribution accuracy).
 }
 \keyword{internal}
