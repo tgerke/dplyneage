@@ -299,6 +299,13 @@ current releases of sqlglot.
   `str_flatten()`. `anyNA()`, `cor()`, `cov()`, and `prod()` classify as
   aggregations.
 
+* `arrange()` by a computed or renamed column adds `sort` edges on the
+  default dbplyr engine too. With `include_indirect = TRUE`,
+  `mutate(total = price * qty) |> arrange(total)` gave none. After
+  `mutate(price = cost)`, `arrange(price)` pointed at the old `price`. It
+  now points at `cost`, which is what the SQL sorts by. A name inside an
+  expression follows the rule given above for `ORDER BY`.
+
 * The default dbplyr engine no longer reports sorts that dbplyr drops. An
   `arrange()` before a join, or before a verb that needs a subquery, does
   not order the result unless `head()` comes in between. dbplyr warns and

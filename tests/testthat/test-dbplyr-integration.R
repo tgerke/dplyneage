@@ -605,31 +605,87 @@ test_that("arrange() by a selected column sorts the others", {
       dplyr::arrange(dplyr::desc(a), id) |>
       expect_engines_agree(nm, include_indirect = TRUE)
 
-    # The R engine adds no edges for a column computed on the way
     computed <- df |>
       dplyr::transmute(id, m = a + b) |>
-      dplyr::arrange(m) |>
-      extract_lineage(engine = "sqlglot", include_indirect = TRUE)
-    expect_identical(edge_kind_set(computed), c(
-      "df.a -> id [sort]",
-      "df.a -> m [transformation]",
-      "df.b -> id [sort]",
-      "df.b -> m [transformation]",
-      "df.id -> id [identity]"
-    ), label = nm)
-
+      dplyr::arrange(m)
     summarised <- df |>
       dplyr::group_by(g) |>
       dplyr::summarise(total = sum(a, na.rm = TRUE)) |>
-      dplyr::arrange(dplyr::desc(total)) |>
-      extract_lineage(engine = "sqlglot", include_indirect = TRUE)
-    expect_identical(edge_kind_set(summarised), c(
-      "df.a -> g [sort]",
-      "df.a -> total [aggregation]",
-      "df.g -> g [identity]",
-      "df.g -> total [group_by]"
-    ), label = nm)
+      dplyr::arrange(dplyr::desc(total))
+    for (engine in c("r", "sqlglot")) {
+      lineage <- extract_lineage(
+        computed,
+        engine = engine, include_indirect = TRUE
+      )
+      expect_identical(edge_kind_set(lineage), c(
+        "df.a -> id [sort]",
+        "df.a -> m [transformation]",
+        "df.b -> id [sort]",
+        "df.b -> m [transformation]",
+        "df.id -> id [identity]"
+      ), label = paste(nm, engine))
+
+      lineage <- extract_lineage(
+        summarised,
+        engine = engine, include_indirect = TRUE
+      )
+      expect_identical(edge_kind_set(lineage), c(
+        "df.a -> g [sort]",
+        "df.a -> total [aggregation]",
+        "df.g -> g [identity]",
+        "df.g -> total [group_by]"
+      ), label = paste(nm, engine))
+    }
+
+    # `a` is both a column of df and the new name of b
+    df |>
+      dplyr::transmute(id, a = b) |>
+      dplyr::arrange(a) |>
+      expect_engines_agree(paste(nm, "(replaced)"), include_indirect = TRUE)
   }
+})
+
+test_that("the engines agree on which dialects sort by the new column", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # Connections that quote names in a way the dialect reads. Athena is not
+  # here because the versions of sqlglot do not agree on it.
+  backtick <- dbplyr::simulate_spark_sql()
+  double <- dbplyr::simulate_dbi()
+  new_column <- list(
+    bigquery = backtick, clickhouse = backtick, databricks = backtick,
+    hive = backtick, spark = backtick, spark2 = backtick,
+    presto = double, trino = double
+  )
+  table_column <- list(
+    mysql = backtick, sqlite = backtick, duckdb = double, oracle = double,
+    postgres = double, redshift = double, snowflake = double, tsql = double
+  )
+
+  expect_sorted_by <- function(source, cons) {
+    for (dialect in names(cons)) {
+      query <- dbplyr::tbl_lazy(
+        mutate_df(),
+        con = cons[[dialect]], name = "df"
+      ) |>
+        dplyr::transmute(id, a = b) |>
+        dplyr::arrange(abs(a))
+      for (engine in c("r", "sqlglot")) {
+        lineage <- extract_lineage(
+          query,
+          engine = engine, dialect = dialect, include_indirect = TRUE
+        )
+        expect_identical(
+          grep("-> id \\[sort\\]", edge_kind_set(lineage), value = TRUE),
+          paste0("df.", source, " -> id [sort]"),
+          label = paste(dialect, engine)
+        )
+      }
+    }
+  }
+  expect_sorted_by("b", new_column)
+  expect_sorted_by("a", table_column)
 })
 
 test_that("a filter on a window function traces like QUALIFY", {

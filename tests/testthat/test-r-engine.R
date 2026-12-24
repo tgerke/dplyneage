@@ -692,6 +692,67 @@ test_that("a sort that dbplyr drops from a subquery adds no edges", {
   expect_identical(id_sorted_by(branch), "a")
 })
 
+test_that("a sort by a computed or renamed column traces to its sources", {
+  skip_if_no_r_engine()
+
+  df <- dbplyr::tbl_lazy(mutate_df(), name = "df")
+  computed <- dplyr::mutate(df, m = a + b)
+
+  expect_identical(id_sorted_by(dplyr::arrange(computed, m)), c("a", "b"))
+  expect_identical(
+    id_sorted_by(dplyr::arrange(computed, dplyr::desc(m), c)),
+    c("a", "b", "c")
+  )
+  expect_identical(id_sorted_by(dplyr::arrange(computed, -m)), c("a", "b"))
+  expect_identical(
+    computed |>
+      dplyr::group_by(m) |>
+      dplyr::arrange(c, .by_group = TRUE) |>
+      id_sorted_by(),
+    c("a", "b", "c")
+  )
+  expect_identical(
+    df |>
+      dplyr::select(id, z = a) |>
+      dplyr::arrange(z) |>
+      id_sorted_by(),
+    "a"
+  )
+  expect_identical(
+    df |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(total = sum(a, na.rm = TRUE)) |>
+      dplyr::arrange(dplyr::desc(total)) |>
+      id_sorted_by(),
+    "a"
+  )
+  # In a subquery the LIMIT keeps the sort
+  expect_identical(
+    computed |>
+      dplyr::arrange(m) |>
+      head(3) |>
+      dplyr::filter(m > 1) |>
+      id_sorted_by(),
+    c("a", "b")
+  )
+})
+
+test_that("a sort by a replaced column follows what the SQL sorts by", {
+  skip_if_no_r_engine()
+
+  replaced <- dbplyr::tbl_lazy(mutate_df(), name = "df") |>
+    dplyr::mutate(a = b)
+
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, a)), "b")
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, dplyr::desc(a))), "b")
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, (a))), "b")
+
+  # Inside an expression most databases read the table's own column
+  inside <- dplyr::arrange(replaced, abs(a))
+  expect_identical(id_sorted_by(inside), "a")
+  expect_identical(id_sorted_by(inside, dialect = "spark"), "b")
+})
+
 test_that("join keys on both sides become indirect join edges", {
   skip_if_no_r_engine()
 

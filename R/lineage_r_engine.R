@@ -66,7 +66,9 @@ unsupported_lineage <- function(what) {
 #' `"sort"` entries alongside `arrange()`.
 #'
 #' @param tbl A dbplyr lazy table (`tbl_lazy`)
-#' @param dialect Dialect label recorded in the result metadata
+#' @param dialect SQL dialect, recorded in the result metadata. It also
+#'   decides what a name inside an `arrange()` expression means (see
+#'   `note_sorts()`).
 #' @param include_indirect Also collect filter/join/group/sort columns?
 #' @return List containing tables, columns, sql, dialect, and engine
 #' @noRd
@@ -78,6 +80,7 @@ extract_lineage_from_tbl <- function(tbl, dialect = "duckdb",
   # existing (see collecting())
   collector <- new.env(parent = emptyenv())
   collector$labels <- list()
+  collector$dialect <- dialect
   if (include_indirect) {
     collector$sources <- list()
   }
@@ -163,6 +166,41 @@ note_indirect <- function(collector, kind, vars, inner) {
   invisible(NULL)
 }
 
+# Dialects that look a name inside an ORDER BY expression up among the
+# SELECT's output columns first. Keep in step with _sorts_by_output() in
+# inst/python/dplyneage_lineage.py
+output_first_dialects <- c(
+  "athena", "bigquery", "clickhouse", "databricks", "hive", "presto",
+  "spark", "spark2", "trino"
+)
+
+#' Record the columns a node sorts by
+#'
+#' dbplyr writes arrange() into the SELECT of the verb before it, so after
+#' `mutate(a = b)` the `a` in ORDER BY can be the new column or the one it
+#' replaced. A name standing alone is the output column, as in standard
+#' SQL. Inside an expression most databases read the input column.
+#'
+#' @param collector The walk's collector env (see `collecting()`)
+#' @param order_by The node's `arrange()` expressions
+#' @param cols Column map of the node itself
+#' @param inner Column map of the node's input
+#' @noRd
+note_sorts <- function(collector, order_by, cols, inner) {
+  if (!collecting(collector)) {
+    return(invisible(NULL))
+  }
+  for (e in order_by) {
+    e <- strip_quosure(e)
+    while (rlang::is_call(e, c("desc", "("))) {
+      e <- e[[2]]
+    }
+    output_first <- is.symbol(e) || collector$dialect %in% output_first_dialects
+    known <- if (output_first) c(cols, inner) else c(inner, cols)
+    note_indirect(collector, "sort", all.vars(e), known)
+  }
+}
+
 #' Variables referenced by a list of expressions (quosures work too)
 #' @noRd
 all_expr_vars <- function(exprs) {
@@ -238,8 +276,9 @@ frame_column_labels <- function(df) {
 #' @param qry A dbplyr `lazy_query` node
 #' @param con The remote connection, used to unquote table paths
 #' @param collector Environment carrying walk state: base-table walkers
-#'   record label attributes in `$labels`, and indirect sources accumulate
-#'   in `$sources` when that list exists (see `collecting()`)
+#'   record label attributes in `$labels`, indirect sources accumulate in
+#'   `$sources` when that list exists (see `collecting()`), and `$dialect`
+#'   is the SQL dialect
 #' @noRd
 lineage_walk <- function(qry, con, collector = NULL) {
   UseMethod("lineage_walk")
@@ -497,7 +536,6 @@ lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
   note_indirect(collector, "filter", all_expr_vars(qry$where), inner)
   note_indirect(collector, "filter", all_expr_vars(qry$having), inner)
   note_indirect(collector, "group_by", all_expr_vars(qry$group_by), inner)
-  note_indirect(collector, "sort", all_expr_vars(qry$order_by), inner)
   sel <- qry$select
 
   # Window state lives on the select rows (uniform within a node); the
@@ -560,6 +598,7 @@ lineage_walk.lazy_select_query <- function(qry, con, collector = NULL) {
       sources = combine_sources(lapply(vars, function(v) inner[[v]]$sources))
     )
   }
+  note_sorts(collector, qry$order_by, cols, inner)
   note_indirect(collector, "sort", unique(window_sort_vars), inner)
   cols
 }
