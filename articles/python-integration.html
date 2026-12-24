@@ -24,7 +24,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">dplyneage</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.1.9000</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.4.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -124,7 +124,12 @@ lineage extraction needs sqlglot, reticulate will:</p>
 <p>If you manage your own Python environment (a project virtualenv,
 conda env, or a system Python), reticulate will respect it as usual.
 Just make sure <code>sqlglot</code> is installed there:</p>
-<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a><span class="ex">pip</span> install <span class="st">'sqlglot&gt;=26.0.0'</span></span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a><span class="ex">pip</span> install <span class="st">'sqlglot&gt;=26.0.0,&lt;30.42'</span></span></code></pre></div>
+<p>sqlglot changes behavior in minor releases, so the range ends at
+30.41, the newest one this version of dplyneage was tested on. When
+reticulate provisions sqlglot, it stays in that range by itself. A newer
+sqlglot in your own environment still runs, with a warning from
+reticulate, but some lineage may be missing.</p>
 <div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Point reticulate at your environment before loading dplyneage</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Sys.setenv.html" class="external-link">Sys.setenv</a></span><span class="op">(</span>RETICULATE_PYTHON <span class="op">=</span> <span class="st">"/path/to/your/python"</span><span class="op">)</span></span>
@@ -329,10 +334,11 @@ etc.)</li>
 </h3>
 <p>If <code><a href="../reference/has_sqlglot.html">has_sqlglot()</a></code> returns <code>FALSE</code> and you have
 set <code>RETICULATE_PYTHON</code> (or activated an environment),
-sqlglot is missing from that environment; install it there with
-<code>pip install sqlglot</code>. If you have no custom configuration,
-reticulate should provision automatically; see
-<code><a href="https://rstudio.github.io/reticulate/reference/py_require.html" class="external-link">?reticulate::py_require</a></code> for details.</p>
+sqlglot is missing from that environment; install it there with the
+<code>pip</code> command under <a href="#using-your-own-python-environment">Using your own Python
+environment</a>. If you have no custom configuration, reticulate should
+provision automatically; see <code><a href="https://rstudio.github.io/reticulate/reference/py_require.html" class="external-link">?reticulate::py_require</a></code> for
+details.</p>
 </div>
 </div>
 <div class="section level2">

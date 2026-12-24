@@ -38,8 +38,10 @@ create_column_edge(
 
 - animated:
 
-  If `TRUE`, the edge is drawn with a moving dash pattern. Useful for
-  drawing attention to aggregations.
+  If `TRUE`, the edge is drawn with a moving dash pattern, to draw
+  attention to it.
+  [`extract_lineage()`](https://tgerke.github.io/dplyneage/reference/extract_lineage.md)
+  never sets this, because its dashed edges mark indirect lineage.
 
 ## Value
 
@@ -84,9 +86,9 @@ create_column_edge("customers", "id", "customer_summary", "customer_id")
 #> 
 #> 
 
-# An aggregation, labeled and animated
+# An aggregation, labeled
 create_column_edge("orders", "amount", "customer_summary", "total_spent",
-  label = "SUM()", animated = TRUE
+  label = "SUM()"
 )
 #> $id
 #> [1] "e_orders.amount_to_customer_summary.total_spent"
@@ -104,7 +106,7 @@ create_column_edge("orders", "amount", "customer_summary", "total_spent",
 #> [1] "total_spent"
 #> 
 #> $animated
-#> [1] TRUE
+#> [1] FALSE
 #> 
 #> $style
 #> $style$stroke

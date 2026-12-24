@@ -82,7 +82,10 @@ background click) releases it. The legend in the corner names the
 colors;
 [`lineage_flow()`](https://tgerke.github.io/dplyneage/reference/lineage_flow.md)
 also offers `theme = "dark"`, a `minimap`, and a PNG download button in
-the zoom controls.
+the zoom controls. In a larger diagram, the magnifier next to that
+button finds a column by name. A table with more than 15 columns starts
+with its unchanged columns folded into one row; click the row to see
+them.
 
 ## A realistic pipeline
 
@@ -156,8 +159,7 @@ each trace to their own input. `customer_share` also draws an edge from
 `customer_id`, because on a SQL backend the `.by` column becomes the
 `PARTITION BY` of a window function and so sits inside the expression
 that computes the share; the [`sum()`](https://rdrr.io/r/base/sum.html)
-in that expression makes the edge an aggregation, which the diagram
-animates.
+in that expression makes the edge an aggregation.
 
 [`lineage_edges()`](https://tgerke.github.io/dplyneage/reference/lineage_edges.md)
 gives the same lineage as a table, one row per edge, with each computed
@@ -526,7 +528,7 @@ renders a complete hand-built diagram you can use as a template.
 ## Exporting lineage
 
 Diagrams answer questions interactively; sometimes you need the same
-lineage as plain data. Two exporters cover the common cases.
+lineage as plain data. Three exporters cover the common cases.
 
 [`lineage_json()`](https://tgerke.github.io/dplyneage/reference/lineage_json.md)
 serializes the nodes, edges, and metadata to a small, stable JSON
@@ -614,6 +616,53 @@ lineage_json(lineage)
 #> }
 ```
 
+[`lineage_from_json()`](https://tgerke.github.io/dplyneage/reference/lineage_json.md)
+reads a saved document back into a lineage object. A file you committed
+can then be the old side of a comparison, without rerunning the pipeline
+that produced it:
+
+``` r
+
+path <- tempfile(fileext = ".json")
+lineage_json(lineage, path)
+
+lineage_diff(lineage_from_json(path), lineage)
+#> No lineage changes.
+```
+
+[`lineage_mermaid()`](https://tgerke.github.io/dplyneage/reference/lineage_mermaid.md)
+writes a [Mermaid](https://mermaid.js.org/) flowchart. GitHub, Quarto,
+and most documentation tools draw Mermaid from a code fence, so you can
+paste the output into a README or a design document and the diagram
+renders there without R:
+
+``` r
+
+cat(lineage_mermaid(lineage))
+#> flowchart LR
+#>   subgraph customers["customers"]
+#>     customers_id["id"]
+#>     customers_name["name"]
+#>   end
+#>   subgraph orders["orders"]
+#>     orders_amount["amount"]
+#>   end
+#>   subgraph output["output"]
+#>     output_id["id"]
+#>     output_name["name"]
+#>     output_total_spent["total_spent"]
+#>   end
+#>   customers_id --> output_id
+#>   customers_name --> output_name
+#>   orders_amount -->|"sum(amount, na.rm = TRUE)"| output_total_spent
+#>   classDef source fill:#f0f7ff,stroke:#3b82f6,color:#1d4ed8
+#>   classDef transform fill:#fef3f2,stroke:#f59e0b,color:#d97706
+#>   classDef target fill:#f0fdf4,stroke:#10b981,color:#059669
+#>   class customers source
+#>   class orders source
+#>   class output target
+```
+
 [`lineage_graphml()`](https://tgerke.github.io/dplyneage/reference/lineage_graphml.md)
 writes GraphML, the XML format that graph tools speak: igraph, Gephi,
 and yEd all open it directly. Every column becomes its own node, which
@@ -631,17 +680,17 @@ g <- igraph::read_graph(path, format = "graphml")
 
 # Everything upstream of total_spent
 igraph::subcomponent(g, "output.total_spent", mode = "in")
-#> + 2/6 vertices, named, from 79755d8:
+#> + 2/6 vertices, named, from 3534885:
 #> [1] output.total_spent orders.amount
 
 # Everything downstream of orders.amount
 igraph::subcomponent(g, "orders.amount", mode = "out")
-#> + 2/6 vertices, named, from 79755d8:
+#> + 2/6 vertices, named, from 3534885:
 #> [1] orders.amount      output.total_spent
 ```
 
-Both functions return the serialized string when called without `path`,
-so they compose in pipes and tests.
+All three functions return the serialized string when called without
+`path`, so they compose in pipes and tests.
 
 You don’t need a graph library for the everyday questions, though.
 [`lineage_upstream()`](https://tgerke.github.io/dplyneage/reference/lineage_upstream.md)
@@ -652,6 +701,40 @@ one column, or `"orders"` to trace every column of a table at once), and
 [`lineage_unused()`](https://tgerke.github.io/dplyneage/reference/lineage_unused.md)
 lists the columns with no path to any target, which is how dead weight
 in a multi-model pipeline shows up.
+
+## Lineage in a Shiny app
+
+[`lineage_flowOutput()`](https://tgerke.github.io/dplyneage/reference/lineage_flow-shiny.md)
+and
+[`renderLineageFlow()`](https://tgerke.github.io/dplyneage/reference/lineage_flow-shiny.md)
+put a diagram in a Shiny app. Clicking a column also tells the server
+which one it was: `input$<outputId>_selected` is a list with `table` and
+`column`, and goes back to `NULL` when the trace is released. This app
+prints the source columns behind whichever column you click:
+
+``` r
+
+library(shiny)
+
+ui <- fluidPage(
+  lineage_flowOutput("diagram", height = "400px"),
+  textOutput("sources")
+)
+
+server <- function(input, output, session) {
+  output$diagram <- renderLineageFlow(lineage_flow(lineage))
+
+  output$sources <- renderText({
+    clicked <- req(input$diagram_selected)
+    lineage_upstream(lineage, paste(clicked$table, clicked$column, sep = "."))
+  })
+}
+
+shinyApp(ui, server)
+```
+
+[`lineage_downstream()`](https://tgerke.github.io/dplyneage/reference/lineage_upstream.md)
+takes the same string and lists what depends on the column.
 
 ## Next steps
 

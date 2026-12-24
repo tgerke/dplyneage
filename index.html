@@ -15,8 +15,8 @@
 <script src="deps/bootstrap-5.3.8/bootstrap.bundle.min.js"></script><link href="deps/font-awesome-6.5.2/css/all.min.css" rel="stylesheet">
 <link href="deps/font-awesome-6.5.2/css/v4-shims.min.css" rel="stylesheet">
 <script src="deps/headroom-0.11.0/headroom.min.js"></script><script src="deps/headroom-0.11.0/jQuery.headroom.min.js"></script><script src="deps/bootstrap-toc-1.0.1/bootstrap-toc.min.js"></script><script src="deps/clipboard.js-2.0.11/clipboard.min.js"></script><script src="deps/search-1.0.0/autocomplete.jquery.min.js"></script><script src="deps/search-1.0.0/fuse.min.js"></script><script src="deps/search-1.0.0/mark.min.js"></script><!-- pkgdown --><script src="pkgdown.js"></script><meta property="og:title" content="Column Lineage Visualization for dplyr Pipelines">
-<meta name="description" content="Extracts column-level lineage from dplyr and dbplyr pipelines and from SQL queries, and renders it as an interactive React Flow diagram. The same lineage is available as plain data for impact analysis, for comparing pipeline versions (including a continuous-integration check that fails on breaking provenance changes), and for export to JSON, GraphML, Mermaid, and OpenLineage interchange formats.">
-<meta property="og:description" content="Extracts column-level lineage from dplyr and dbplyr pipelines and from SQL queries, and renders it as an interactive React Flow diagram. The same lineage is available as plain data for impact analysis, for comparing pipeline versions (including a continuous-integration check that fails on breaking provenance changes), and for export to JSON, GraphML, Mermaid, and OpenLineage interchange formats.">
+<meta name="description" content="Extracts column-level lineage from SQL queries and from dplyr pipelines that run on dbplyr, dtplyr, duckplyr, or arrow, and renders it as an interactive React Flow diagram. The same lineage is available as plain data for impact analysis, for comparing pipeline versions (including a continuous-integration check that fails on breaking provenance changes), and for export to JSON, GraphML, Mermaid, and OpenLineage interchange formats.">
+<meta property="og:description" content="Extracts column-level lineage from SQL queries and from dplyr pipelines that run on dbplyr, dtplyr, duckplyr, or arrow, and renders it as an interactive React Flow diagram. The same lineage is available as plain data for impact analysis, for comparing pipeline versions (including a continuous-integration check that fails on breaking provenance changes), and for export to JSON, GraphML, Mermaid, and OpenLineage interchange formats.">
 <meta property="og:image" content="https://tgerke.github.io/dplyneage/logo.png">
 </head>
 <body>
@@ -27,7 +27,7 @@
 
     <a class="navbar-brand me-2" href="index.html">dplyneage</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.3.1.9000</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.4.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -78,8 +78,6 @@
 <p>Or the development version from GitHub:</p>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu">pak</span><span class="fu">::</span><span class="fu"><a href="https://pak.r-lib.org/reference/pak.html" class="external-link">pak</a></span><span class="op">(</span><span class="st">"tgerke/dplyneage"</span><span class="op">)</span></span></code></pre></div>
-<!-- Remove this note once 0.4.0 is on CRAN -->
-<p>This README follows the development version, which is ahead of the 0.3.1 release on CRAN. The dtplyr, duckplyr, and arrow engines, column labels, <code><a href="reference/lineage_check.html">lineage_check()</a></code>, <code><a href="reference/lineage_unused.html">lineage_unused()</a></code>, <code><a href="reference/lineage_emit.html">lineage_emit()</a></code>, and the theme, legend, and minimap options of <code><a href="reference/lineage_flow.html">lineage_flow()</a></code> all need the GitHub install for now; the <a href="https://tgerke.github.io/dplyneage/news/">changelog</a> has the full list.</p>
 <p>dbplyr, dtplyr, and arrow pipelines need no Python at all, not even reticulate. Raw SQL input and duckplyr frames do, and so does the occasional dbplyr pipeline that embeds raw SQL with <code><a href="https://dbplyr.tidyverse.org/reference/sql.html" class="external-link">dbplyr::sql()</a></code>. For those, install the reticulate package once; the Python dependency (sqlglot) is then provisioned automatically the first time it’s needed. See <code><a href="articles/python-integration.html">vignette("python-integration")</a></code> if you manage your own Python environment.</p>
 </div>
 <div class="section level2">
@@ -128,7 +126,8 @@
 <li>walks the pipeline’s lazy query tree in pure R, tracing every output column to its source columns (joins, aggregations, unions, and multi-source computed columns all resolve exactly)</li>
 <li>falls back to sqlglot’s lineage engine when the pipeline injects raw SQL with <code><a href="https://dbplyr.tidyverse.org/reference/sql.html" class="external-link">dbplyr::sql()</a></code>, or when you pass a SQL string directly (that path handles aliases, CTEs, and subqueries, and reads table schemas from your connection so unqualified columns attribute correctly)</li>
 </ul>
-<p>The resulting diagram is fully interactive: drag tables to rearrange, zoom and pan, and hover columns to highlight their connections; when a column’s type or label was captured, the hover also shows a small card with both. Click a column and the diagram isolates its trace cone (everything upstream and downstream of that column) until you click again or press Escape. A computed column carries its defining expression as a label beside the row it feeds (<code>avg_order</code> here, which traces through the two aggregates it divides back to <code>orders.amount</code> and <code>orders.order_id</code>), and aggregation edges animate. Long expressions are trimmed; hover an edge for the full text. <code><a href="reference/lineage_flow.html">lineage_flow()</a></code> also takes <code>theme = "dark"</code> (or <code>"auto"</code>) and <code>minimap = TRUE</code> for an overview map. A legend keyed to the node colors and edge styles in the diagram shows by default (<code>legend = FALSE</code> hides it), and a PNG download button lives in the zoom controls. In Shiny, <code><a href="reference/lineage_flow-shiny.html">lineage_flowOutput()</a></code> and <code><a href="reference/lineage_flow-shiny.html">renderLineageFlow()</a></code> embed the diagram, and a clicked column arrives on the server as <code>input$&lt;outputId&gt;_selected</code>, a list with <code>table</code> and <code>column</code> entries to feed <code><a href="reference/lineage_upstream.html">lineage_upstream()</a></code> or <code><a href="reference/lineage_upstream.html">lineage_downstream()</a></code>.</p>
+<p>The resulting diagram is fully interactive: drag tables to rearrange, zoom and pan, and hover columns to highlight their connections; when a column’s type or label was captured, the hover also shows a small card with both. Click a column and the diagram isolates its trace cone (everything upstream and downstream of that column) until you click again or press Escape. A computed column carries its defining expression as a label beside the row it feeds (<code>avg_order</code> here, which traces through the two aggregates it divides back to <code>orders.amount</code> and <code>orders.order_id</code>). Long expressions are trimmed; hover an edge for the full text. <code><a href="reference/lineage_flow.html">lineage_flow()</a></code> also takes <code>theme = "dark"</code> (or <code>"auto"</code>) and <code>minimap = TRUE</code> for an overview map. A legend keyed to the node colors and edge styles in the diagram shows by default (<code>legend = FALSE</code> hides it), and a PNG download button lives in the zoom controls. In Shiny, <code><a href="reference/lineage_flow-shiny.html">lineage_flowOutput()</a></code> and <code><a href="reference/lineage_flow-shiny.html">renderLineageFlow()</a></code> embed the diagram, and a clicked column arrives on the server as <code>input$&lt;outputId&gt;_selected</code>, a list with <code>table</code> and <code>column</code> entries to feed <code><a href="reference/lineage_upstream.html">lineage_upstream()</a></code> or <code><a href="reference/lineage_upstream.html">lineage_downstream()</a></code>.</p>
+<p>A table with more than 15 columns opens with its unchanged columns folded into one row, such as “23 unchanged”, so the renamed and computed ones stay in view. Click the row to open it, or set <code>fold_over</code> to move the limit. In a pipeline too wide to read all at once, the magnifier in the zoom controls searches the columns by name, zooms to the one you pick, and traces it.</p>
 </div>
 <div class="section level2">
 <h2 id="local-data-frames">Local data frames<a class="anchor" aria-label="anchor" href="#local-data-frames"></a>
@@ -203,7 +202,7 @@
 <span>  <span class="fu"><a href="reference/create_column_edge.html">create_column_edge</a></span><span class="op">(</span><span class="st">"customers"</span>, <span class="st">"customer_id"</span>, <span class="st">"customer_summary"</span>, <span class="st">"customer_id"</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="reference/create_column_edge.html">create_column_edge</a></span><span class="op">(</span><span class="st">"customers"</span>, <span class="st">"name"</span>, <span class="st">"customer_summary"</span>, <span class="st">"customer_name"</span><span class="op">)</span>,</span>
 <span>  <span class="fu"><a href="reference/create_column_edge.html">create_column_edge</a></span><span class="op">(</span><span class="st">"orders"</span>, <span class="st">"total_amount"</span>, <span class="st">"customer_summary"</span>, <span class="st">"total_spent"</span>,</span>
-<span>                     label <span class="op">=</span> <span class="st">"SUM()"</span>, animated <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span>                     label <span class="op">=</span> <span class="st">"SUM()"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="reference/lineage_flow.html">lineage_flow</a></span><span class="op">(</span><span class="va">nodes</span>, <span class="va">edges</span>, height <span class="op">=</span> <span class="st">"600px"</span><span class="op">)</span></span></code></pre></div>
@@ -373,7 +372,8 @@
 <div class="section level2">
 <h2 id="how-it-compares">How it compares<a class="anchor" aria-label="anchor" href="#how-it-compares"></a>
 </h2>
-<p>No other maintained R package extracts column-level lineage: <a href="https://cran.r-project.org/package=dtrackr" class="external-link">dtrackr</a> documents pipeline <em>steps</em>, lineager tracks row provenance, and <a href="https://cran.r-project.org/package=rdtLite" class="external-link">rdtLite</a> records execution history. None answer “which source columns feed this output column?” Outside R, that question is well served for SQL text but not for dataframe code (only Spark has an equivalent), which is the corner dplyneage sits in: the same lineage machinery covers dplyr pipelines on four lazy backends and your warehouse queries alike.</p>
+<p>Several R packages cover neighboring ground. <a href="https://cran.r-project.org/package=polyglotSQL" class="external-link">polyglotSQL</a> traces columns through SQL text. <a href="https://cran.r-project.org/package=autocodebook" class="external-link">autocodebook</a> records the source columns of each new variable, one step back, when you build the pipeline with its wrapper verbs. <a href="https://cran.r-project.org/package=dtrackr" class="external-link">dtrackr</a> documents pipeline <em>steps</em>, <a href="https://cran.r-project.org/package=lineager" class="external-link">lineager</a> tracks row provenance, and <a href="https://cran.r-project.org/package=rdtLite" class="external-link">rdtLite</a> records execution history. None of them takes a dplyr pipeline and answers “which source columns feed this output column?”</p>
+<p>Outside R, that question is well served for SQL text and less so for dataframe code: Spark has <a href="https://openlineage.io/docs/integrations/spark/spark_column_lineage/" class="external-link">OpenLineage’s integration</a>, and Polars has the third-party <a href="https://pypi.org/project/polars-lineage/" class="external-link">polars-lineage</a>. dplyneage sits in that corner: the same lineage machinery covers dplyr pipelines on four lazy backends and your warehouse queries alike.</p>
 <table style="width:100%;" class="table">
 <colgroup>
 <col width="16%">
@@ -389,7 +389,7 @@
 <th><a href="https://sqlglot.com/" class="external-link">sqlglot.lineage</a></th>
 <th><a href="https://sqllineage.readthedocs.io/" class="external-link">sqllineage</a></th>
 <th><a href="https://www.getdbt.com/" class="external-link">dbt</a></th>
-<th><a href="https://sqlmesh.com/" class="external-link">SQLMesh</a></th>
+<th><a href="https://sqlmesh.readthedocs.io/en/stable/" class="external-link">SQLMesh</a></th>
 </tr></thead>
 <tbody>
 <tr>
@@ -397,8 +397,8 @@
 <td>dual engine (R + sqlglot)</td>
 <td>SELECT projections</td>
 <td>broader DML</td>
-<td>Enterprise (Fusion: free in local dev)</td>
-<td>free UI</td>
+<td>Enterprise (dbt v2: free in local dev)</td>
+<td>free UI and VS Code extension (being retired)</td>
 </tr>
 <tr>
 <td>dplyr pipelines (dbplyr, dtplyr, duckplyr, arrow)</td>
@@ -413,7 +413,7 @@
 <td>opt-in</td>
 <td>—</td>
 <td>—</td>
-<td>excluded</td>
+<td>excluded in Catalog</td>
 <td>—</td>
 </tr>
 <tr>
@@ -422,7 +422,7 @@
 <code><a href="reference/lineage_check.html">lineage_check()</a></code> CI gate</td>
 <td>—</td>
 <td>—</td>
-<td>Advanced CI (paid)</td>
+<td>contracted models; data diffs in Advanced CI (paid)</td>
 <td>semantic diff</td>
 </tr>
 <tr>
@@ -432,7 +432,7 @@
 <td>—</td>
 <td>—</td>
 <td>Catalog (Enterprise)</td>
-<td>—</td>
+<td>model comments, propagated</td>
 </tr>
 <tr>
 <td>OpenLineage export</td>
@@ -440,7 +440,7 @@
 <td>—</td>
 <td>—</td>
 <td>external integration</td>
-<td>—</td>
+<td>third-party plugin</td>
 </tr>
 <tr>
 <td>Free and local</td>
@@ -452,7 +452,7 @@
 </tr>
 </tbody>
 </table>
-<p>The scope has edges on purpose: orchestration, materialization, dashboard-level lineage, and catalog UIs belong to the platforms. dplyneage aims to be the extraction and artifact layer: the lineage itself, as a diagram you can read and a document you can commit, diff, and hand to the tools that do the rest. The longer form of this comparison, with per-tool notes and the roadmap rationale, is in <a href="https://github.com/tgerke/dplyneage/blob/main/.github/POSITIONING.md" class="external-link">POSITIONING.md</a>. (Comparison as of August 2026.)</p>
+<p>The scope has edges on purpose: orchestration, materialization, dashboard-level lineage, and catalog UIs belong to the platforms. dplyneage aims to be the extraction and artifact layer: the lineage itself, as a diagram you can read and a document you can commit, diff, and hand to the tools that do the rest. The longer form of this comparison, with per-tool notes and the roadmap rationale, is in <a href="https://github.com/tgerke/dplyneage/blob/main/.github/POSITIONING.md" class="external-link">POSITIONING.md</a>. (Comparison as of December 2026.)</p>
 </div>
 <div class="section level2">
 <h2 id="learn-more">Learn more<a class="anchor" aria-label="anchor" href="#learn-more"></a>

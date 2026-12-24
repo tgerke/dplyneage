@@ -29,6 +29,9 @@ create_table_node(table_name, columns, x = 0, y = 0, table_type = "source")
 
   Position of the node on the canvas, in pixels. Nodes remain draggable,
   so these only set the starting layout.
+  [`lineage_flow()`](https://tgerke.github.io/dplyneage/reference/lineage_flow.md)
+  may draw a table up to half a row higher or lower, so that no line
+  seems to join a column it has nothing to do with.
 
 - table_type:
 

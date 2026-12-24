@@ -61,8 +61,14 @@ env, or a system Python), reticulate will respect it as usual. Just make
 sure `sqlglot` is installed there:
 
 ``` bash
-pip install 'sqlglot>=26.0.0'
+pip install 'sqlglot>=26.0.0,<30.42'
 ```
+
+sqlglot changes behavior in minor releases, so the range ends at 30.41,
+the newest one this version of dplyneage was tested on. When reticulate
+provisions sqlglot, it stays in that range by itself. A newer sqlglot in
+your own environment still runs, with a warning from reticulate, but
+some lineage may be missing.
 
 ``` r
 
@@ -231,8 +237,9 @@ If
 [`has_sqlglot()`](https://tgerke.github.io/dplyneage/reference/has_sqlglot.md)
 returns `FALSE` and you have set `RETICULATE_PYTHON` (or activated an
 environment), sqlglot is missing from that environment; install it there
-with `pip install sqlglot`. If you have no custom configuration,
-reticulate should provision automatically; see
+with the `pip` command under [Using your own Python
+environment](#using-your-own-python-environment). If you have no custom
+configuration, reticulate should provision automatically; see
 [`?reticulate::py_require`](https://rstudio.github.io/reticulate/reference/py_require.html)
 for details.
 
