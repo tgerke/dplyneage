@@ -292,9 +292,10 @@ def _bind_scope(scope, schema, dialect):
     pseudocolumns = set(getattr(dialect, "PSEUDOCOLUMNS", ()))
     if not select.args.get("connect"):
         pseudocolumns.discard("LEVEL")
-    alias_clauses = set()
+    # sqlglot rules out aliases on Oracle, but its QUALIFY can name one
+    alias_clauses = {"qualify"}
     if not getattr(dialect, "DISABLES_ALIAS_REF_EXPANSION", False):
-        alias_clauses |= {"group", "having", "qualify"}
+        alias_clauses |= {"group", "having"}
         if not getattr(dialect, "EXPAND_ONLY_GROUP_ALIAS_REF", False):
             alias_clauses |= {"expressions", "where"}
     aliases = {}
@@ -789,15 +790,16 @@ def _resolve_bare_name(scope, name, schema):
 
 def _scope_containers(scope):
     """(node, kind) pairs for the clauses of one scope that shape its
-    result without projecting: WHERE/HAVING (filter), GROUP BY (group_by),
-    ORDER BY and window ORDER BY (sort), JOIN ON (join). ORDER BY inside
-    WITHIN GROUP is an argument of an ordered-set aggregate, already a
-    direct source, and is not a window, so it is never collected."""
+    result without projecting: WHERE/HAVING/QUALIFY (filter), GROUP BY
+    (group_by), ORDER BY and window ORDER BY (sort), JOIN ON (join). ORDER
+    BY inside WITHIN GROUP is an argument of an ordered-set aggregate,
+    already a direct source, and is not a window, so it is never collected."""
     expr = scope.expression
     containers = []
     for key, kind in (
         ("where", "filter"),
         ("having", "filter"),
+        ("qualify", "filter"),
         ("group", "group_by"),
         ("order", "sort"),
     ):
@@ -817,9 +819,9 @@ def _scope_containers(scope):
 
 
 def _indirect_refs(qualified, schema):
-    """Columns referenced in WHERE/HAVING/JOIN ON/GROUP BY/ORDER BY, window
-    ORDER BY included, resolved to base tables. `schema` is None if the query
-    could not be qualified; names without a table are then left alone.
+    """Columns referenced in WHERE/HAVING/QUALIFY/JOIN ON/GROUP BY/ORDER BY,
+    window ORDER BY included, resolved to base tables. `schema` is None if the
+    query could not be qualified; names without a table are then left alone.
 
     These shape the result without appearing in it (OpenLineage's
     "indirect" lineage). Each scope's clauses resolve through that scope's

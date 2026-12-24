@@ -132,10 +132,10 @@
 #'   frames always refuse it, since their relation is only readable
 #'   through SQL. `"sqlglot"` needs SQL, so it accepts SQL strings,
 #'   dbplyr lazy tables (rendered first), and duckplyr frames.
-#' @param include_indirect If `TRUE`, columns used in `filter()`/`WHERE`,
-#'   join conditions, `group_by()`, and `arrange()`/`ORDER BY` also appear
-#'   in the diagram, connected by dashed edges (see Details). Default:
-#'   `FALSE`, matching most lineage tools.
+#' @param include_indirect If `TRUE`, columns used in `filter()` (SQL
+#'   `WHERE`, `HAVING`, and `QUALIFY`), join conditions, `group_by()`, and
+#'   `arrange()`/`ORDER BY` also appear in the diagram, connected by dashed
+#'   edges (see Details). Default: `FALSE`, matching most lineage tools.
 #' @return A list with `nodes` and `edges` ready to pass to
 #'   [lineage_flow()], plus `metadata` recording the dialect, the engine
 #'   used, node/edge counts, and a `models` map holding each model's

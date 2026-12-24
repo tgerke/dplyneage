@@ -83,6 +83,13 @@ filed as tiered issues on GitHub.
   tables on the sqlglot engine. Unless the schema listed every table, its
   edges started at `*`, and a filter on the key was lost.
 
+* `QUALIFY` columns are indirect sources on the sqlglot engine. With
+  `include_indirect = TRUE`, a query such as `SELECT id FROM orders
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY region ORDER BY qty) = 1` now
+  has `filter` edges from `region` and `qty`. Before, `region` was
+  missing and `qty` was only a `sort` column. An output alias in the
+  clause traces to the columns it is computed from.
+
 * The default dbplyr engine reports edges it used to drop. With
   `include_indirect = TRUE` these are the columns of a `filter()` right
   after a left or inner join, which dbplyr 2.6 stores on the join, and

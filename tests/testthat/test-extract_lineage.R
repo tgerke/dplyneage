@@ -1082,7 +1082,7 @@ test_that("a query that cannot be qualified keeps what it names in full", {
   }
 })
 
-test_that("a USING key in HAVING stands for both its columns", {
+test_that("a USING key in HAVING or QUALIFY stands for both its columns", {
   skip_if_no_sqlglot()
 
   queries <- list(
@@ -1109,6 +1109,43 @@ test_that("a USING key in HAVING stands for both its columns", {
         "df.id -> m [aggregation]",
         "df.id -> n [filter,group_by,join]"
       )
+    ),
+    qualify = list(
+      sql = "
+        SELECT id, df.a FROM df JOIN d2 USING (id)
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY d2.y) = 1",
+      edges = c(
+        "d2.id -> a [filter,join]",
+        "d2.id -> id [identity]",
+        "d2.y -> a [filter,sort]",
+        "d2.y -> id [filter,sort]",
+        "df.a -> a [identity]",
+        "df.id -> a [filter,join]",
+        "df.id -> id [identity]"
+      )
+    ),
+    qualify_alias = list(
+      sql = "
+        SELECT id, MAX(id) AS m, COUNT(*) AS n FROM df JOIN d2 USING (id)
+        GROUP BY id QUALIFY SUM(m) OVER () > 1",
+      edges = c(
+        "d2.id -> id [identity]",
+        "d2.id -> m [aggregation]",
+        "d2.id -> n [filter,group_by,join]",
+        "df.id -> id [identity]",
+        "df.id -> m [aggregation]",
+        "df.id -> n [filter,group_by,join]"
+      )
+    ),
+    not_selected = list(
+      sql = "
+        SELECT df.a FROM df JOIN d2 USING (id)
+        QUALIFY COUNT(*) OVER (PARTITION BY id) > 1",
+      edges = c(
+        "d2.id -> a [filter,join]",
+        "df.a -> a [identity]",
+        "df.id -> a [filter,join]"
+      )
     )
   )
   for (nm in names(queries)) {
@@ -1121,6 +1158,88 @@ test_that("a USING key in HAVING stands for both its columns", {
       )
       expect_identical(edge_kind_set(lineage), queries[[nm]]$edges, label = nm)
     }
+  }
+})
+
+test_that("a USING key belongs only to the tables its join merges", {
+  skip_if_no_sqlglot()
+
+  queries <- list(
+    semi_join = list(
+      sql = "
+        SELECT a FROM df SEMI JOIN d2 USING (id)
+        QUALIFY COUNT(*) OVER (PARTITION BY id) > 1",
+      schema = list(df = c("id", "a")),
+      edges = c(
+        "d2.id -> a [join]",
+        "df.a -> a [identity]",
+        "df.id -> a [filter,join]"
+      )
+    ),
+    nested_join = list(
+      sql = "
+        SELECT t.w FROM (
+          SELECT g, t.x FROM df JOIN d2 AS t USING (g)
+        ) AS q JOIN d3 AS t ON q.x = t.k
+        QUALIFY COUNT(*) OVER (PARTITION BY g) > 1",
+      edges = c(
+        "d2.g -> w [filter,join]",
+        "d2.x -> w [join]",
+        "d3.k -> w [join]",
+        "d3.w -> w [identity]",
+        "df.g -> w [filter,join]"
+      )
+    ),
+    # Only the schema says that id comes from df, not from d3
+    join_in_between = list(
+      sql = "
+        SELECT d3.w FROM df JOIN d3 ON df.g = d3.k JOIN d2 USING (id)
+        QUALIFY COUNT(*) OVER (PARTITION BY id) > 1",
+      schema = list(df = c("id", "g")),
+      edges = c(
+        "d2.id -> w [filter,join]",
+        "d3.k -> w [join]",
+        "d3.w -> w [identity]",
+        "df.g -> w [join]",
+        "df.id -> w [filter,join]"
+      )
+    ),
+    # Without one, sqlglot takes the table joined last
+    unknown_left = list(
+      sql = "
+        SELECT d3.w FROM df JOIN d2 ON df.g = d2.k JOIN d3 USING (id)
+        QUALIFY COUNT(*) OVER (PARTITION BY id) > 1",
+      edges = c(
+        "d2.id -> w [filter,join]",
+        "d2.k -> w [join]",
+        "d3.id -> w [filter,join]",
+        "d3.w -> w [identity]",
+        "df.g -> w [join]"
+      )
+    ),
+    subquery = list(
+      sql = "
+        SELECT (SELECT MAX(id) FROM d3 JOIN d4 USING (id)) AS m, m + 1 AS k
+        FROM df JOIN d2 USING (id)",
+      edges = c(
+        "d2.id -> k [join]",
+        "d2.id -> m [join]",
+        "d3.id -> k [transformation]",
+        "d3.id -> m [aggregation]",
+        "d4.id -> k [transformation]",
+        "d4.id -> m [aggregation]",
+        "df.id -> k [join]",
+        "df.id -> m [join]"
+      )
+    )
+  )
+  for (nm in names(queries)) {
+    query <- queries[[nm]]
+    lineage <- extract_lineage(
+      query$sql,
+      schema = query$schema, include_indirect = TRUE
+    )
+    expect_identical(edge_kind_set(lineage), query$edges, label = nm)
   }
 })
 
@@ -1224,5 +1343,141 @@ test_that("a USING key leaves out a table whose schema lacks it", {
       ) AS q
     ", schema = list(d2 = c("id", "y"))),
     c("d2.id -> r", "df.id -> r")
+  )
+})
+
+test_that("QUALIFY filters like a WHERE around the same query", {
+  skip_if_no_sqlglot()
+
+  queries <- c(
+    where = "
+      SELECT id, a FROM (
+        SELECT id, a, ROW_NUMBER() OVER (PARTITION BY g ORDER BY b) AS n FROM df
+      ) AS q
+      WHERE n = 1",
+    qualify = "
+      SELECT id, a FROM df
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY g ORDER BY b) = 1",
+    named_window = "
+      SELECT id, a FROM df
+      WINDOW w AS (PARTITION BY g ORDER BY b)
+      QUALIFY ROW_NUMBER() OVER w = 1",
+    in_cte = "
+      WITH q AS (
+        SELECT id, a FROM df
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY g ORDER BY b) = 1
+      )
+      SELECT id, a FROM q",
+    over_cte = "
+      WITH q AS (SELECT id, a, g AS k, b AS v FROM df)
+      SELECT id, a FROM q
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) = 1"
+  )
+  for (nm in names(queries)) {
+    for (schema in list(NULL, list(df = c("id", "g", "a", "b")))) {
+      lineage <- extract_lineage(
+        queries[[nm]],
+        schema = schema, include_indirect = TRUE
+      )
+      expect_identical(edge_kind_set(lineage), c(
+        "df.a -> a [identity]",
+        "df.b -> a [filter,sort]",
+        "df.b -> id [filter,sort]",
+        "df.g -> a [filter]",
+        "df.g -> id [filter]",
+        "df.id -> id [identity]"
+      ), label = nm)
+    }
+  }
+  expect_edges(
+    extract_lineage(queries[["qualify"]]),
+    c("df.a -> a", "df.id -> id")
+  )
+})
+
+test_that("HAVING and QUALIFY can name an output column", {
+  skip_if_no_sqlglot()
+
+  # Oracle takes an alias in QUALIFY, but not in HAVING
+  queries <- list(
+    having = list(
+      sql = "SELECT g, SUM(a) AS s FROM df GROUP BY g HAVING s > 1",
+      dialects = c("duckdb", "snowflake", "bigquery"),
+      edges = c(
+        "df.a -> g [filter]",
+        "df.a -> s [aggregation]",
+        "df.g -> g [identity]",
+        "df.g -> s [group_by]"
+      )
+    ),
+    qualify = list(
+      sql = "
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY b) AS n FROM df
+        QUALIFY n = 1",
+      dialects = c("duckdb", "snowflake", "bigquery", "oracle"),
+      edges = c(
+        "df.b -> id [filter,sort]",
+        "df.b -> n [transformation]",
+        "df.g -> id [filter]",
+        "df.g -> n [transformation]",
+        "df.id -> id [identity]"
+      )
+    ),
+    qualify_aggregate = list(
+      sql = "
+        SELECT g, SUM(a) AS s FROM df GROUP BY g
+        QUALIFY SUM(s) OVER () > 1",
+      dialects = c("duckdb", "snowflake", "oracle"),
+      edges = c(
+        "df.a -> g [filter]",
+        "df.a -> s [aggregation]",
+        "df.g -> g [identity]",
+        "df.g -> s [group_by]"
+      )
+    )
+  )
+  for (nm in names(queries)) {
+    query <- queries[[nm]]
+    for (dialect in query$dialects) {
+      for (schema in list(NULL, list(df = c("id", "g", "a", "b")))) {
+        lineage <- extract_lineage(
+          query$sql,
+          dialect = dialect, schema = schema, include_indirect = TRUE
+        )
+        expect_identical(
+          tolower(edge_kind_set(lineage)), query$edges,
+          label = paste(nm, "on", dialect)
+        )
+      }
+    }
+  }
+
+  # In a subquery the name is not the outer query's g
+  for (dialect in queries$qualify$dialects) {
+    lineage <- extract_lineage(
+      "SELECT id FROM df WHERE EXISTS (
+         SELECT UPPER(x) AS g FROM d2 QUALIFY g = MAX(g) OVER ()
+       )",
+      dialect = dialect,
+      schema = list(df = c("id", "g"), d2 = "x"), include_indirect = TRUE
+    )
+    expect_identical(tolower(edge_kind_set(lineage)), c(
+      "d2.x -> id [filter]",
+      "df.id -> id [identity]"
+    ), label = dialect)
+  }
+})
+
+test_that("a column the query has already read beats an alias in QUALIFY", {
+  skip_if_no_sqlglot()
+
+  lineage <- extract_lineage("
+    SELECT id, a + 1 AS c, UPPER(g) AS a FROM df
+    QUALIFY MAX(a) OVER (PARTITION BY id) > 1
+  ", include_indirect = TRUE)
+  edges <- lineage_edges(lineage)
+  expect_setequal(
+    edges$source_column[edges$transformation == "filter"],
+    c("a", "id")
   )
 })
