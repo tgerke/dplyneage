@@ -6,6 +6,7 @@ resolution, alias expansion, CTE trace-through, set operations, and
 """
 
 from sqlglot import exp, parse_one
+from sqlglot.dialects import BigQuery, ClickHouse, Hive, Presto
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 from sqlglot.lineage import lineage
@@ -272,6 +273,15 @@ def _is_window_function(func):
     return isinstance(window, exp.Window) and window.this.find(exp.AggFunc) is func
 
 
+def _sorts_by_output(col, order, dialect):
+    """Does this name in ORDER BY mean the output column even if a table has a
+    column of the same name? If it stands alone it does, as in standard SQL.
+    Inside an expression, most databases read the column of the table."""
+    alone = any(item.this.unnest() is col for item in order.expressions)
+    # These do not, nor do their subclasses Spark, Databricks, and Trino
+    return alone or isinstance(dialect, (BigQuery, ClickHouse, Hive, Presto))
+
+
 def _bind_scope(scope, schema, dialect):
     """Attribute the bare column names of one scope; see _bind_names()."""
     select = scope.expression
@@ -292,8 +302,8 @@ def _bind_scope(scope, schema, dialect):
     pseudocolumns = set(getattr(dialect, "PSEUDOCOLUMNS", ()))
     if not select.args.get("connect"):
         pseudocolumns.discard("LEVEL")
-    # sqlglot rules out aliases on Oracle, but its QUALIFY can name one
-    alias_clauses = {"qualify"}
+    # sqlglot rules out aliases on Oracle, but its ORDER BY and QUALIFY can name one
+    alias_clauses = {"order", "qualify"}
     if not getattr(dialect, "DISABLES_ALIAS_REF_EXPANSION", False):
         alias_clauses |= {"group", "having"}
         if not getattr(dialect, "EXPAND_ONLY_GROUP_ALIAS_REF", False):
@@ -389,12 +399,13 @@ def _bind_scope(scope, schema, dialect):
         clause = node.arg_key
         if clause == "expressions":
             continue
-        # ORDER BY and DISTINCT ON look at the output names first
+        # ORDER BY and DISTINCT ON can name an output column, which stays bare
         if (
             clause in ("order", "distinct")
             and not col.table
             and col.name in outputs
             and col.find_ancestor(exp.AggFunc, exp.Window, exp.Select) is select
+            and (clause == "distinct" or _sorts_by_output(col, node, dialect))
         ):
             continue
         bind(col, clause)
@@ -770,12 +781,27 @@ def _scope_output_sources(scope, name, seen):
     return pairs
 
 
-def _resolve_bare_name(scope, name, schema):
-    """Base-table (table, column) pairs behind a name in HAVING or QUALIFY
-    that sqlglot left without a table. It resolves these two clauses in a step
-    of their own, which it skips on Oracle. Before 30.22 that step also missed
-    names in queries without a schema. Such a name is a column of one source,
-    or of several if it is a USING key, or else an output alias."""
+def _resolve_bare_name(scope, col, schema, dialect):
+    """Base-table (table, column) pairs behind a name that sqlglot left without
+    a table. In ORDER BY it leaves every name that is also an output column.
+    It resolves HAVING and QUALIFY in a step of their own, which it skips on
+    Oracle. Before 30.22 that step also missed names in queries without a
+    schema. In these clauses the name is a column of one source, or of several
+    if it is a USING key, or else an output column."""
+    query = scope.expression
+    clause = col
+    while clause.parent is not query:
+        clause = clause.parent
+    if clause.arg_key not in ("having", "qualify", "order"):
+        return []
+    name = col.name
+    is_output = name in query.named_selects
+    if (
+        is_output
+        and clause.arg_key == "order"
+        and _sorts_by_output(col, clause, dialect)
+    ):
+        return _scope_output_sources(scope, name, set())
     for level in _source_levels(scope, schema):
         owners = [alias for alias, columns in level if columns and name in columns]
         if owners:
@@ -783,7 +809,7 @@ def _resolve_bare_name(scope, name, schema):
             return [
                 pair for col in cols for pair in _resolve_column(scope, col, set())
             ]
-        if name in scope.expression.named_selects:
+        if is_output:
             return _scope_output_sources(scope, name, set())
     return []
 
@@ -818,7 +844,7 @@ def _scope_containers(scope):
     return containers
 
 
-def _indirect_refs(qualified, schema):
+def _indirect_refs(qualified, schema, dialect):
     """Columns referenced in WHERE/HAVING/QUALIFY/JOIN ON/GROUP BY/ORDER BY,
     window ORDER BY included, resolved to base tables. `schema` is None if the
     query could not be qualified; names without a table are then left alone.
@@ -834,23 +860,27 @@ def _indirect_refs(qualified, schema):
         scopes = traverse_scope(qualified)
     except SqlglotError:
         return []
+    dialect = Dialect.get_or_raise(dialect)
     refs = []
     seen = set()
     for scope in scopes:
         expr = scope.expression
-        if not isinstance(expr, exp.Select):
+        if not isinstance(expr, (exp.Select, exp.SetOperation)):
             continue
         for node, kind in _scope_containers(scope):
             for col in node.find_all(exp.Column):
                 # Columns of a subquery nested in the clause belong to
                 # that subquery's scope, which is visited on its own
-                if col.find_ancestor(exp.Select) is not expr:
+                if col.find_ancestor(exp.Select, exp.SetOperation) is not expr:
                     continue
-                clause = col.find_ancestor(exp.Having, exp.Qualify, exp.Select)
-                if schema is None or col.table or clause is expr:
+                if isinstance(expr, exp.SetOperation):
+                    # It can only be sorted by its output columns, but sqlglot
+                    # may take the name for a column of an enclosing query
+                    pairs = _scope_output_sources(scope, col.name, set())
+                elif schema is None or col.table:
                     pairs = _resolve_column(scope, col, set())
                 else:
-                    pairs = _resolve_bare_name(scope, col.name, schema)
+                    pairs = _resolve_bare_name(scope, col, schema, dialect)
                 for table, column in pairs:
                     key = (table, column, kind)
                     if key in seen:
@@ -947,5 +977,5 @@ def extract_lineage(
         "warnings": warnings,
     }
     if include_indirect:
-        result["indirect"] = _indirect_refs(qualified, known)
+        result["indirect"] = _indirect_refs(qualified, known, dialect)
     return result

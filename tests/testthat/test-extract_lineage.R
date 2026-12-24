@@ -1481,3 +1481,151 @@ test_that("a column the query has already read beats an alias in QUALIFY", {
     c("a", "id")
   )
 })
+
+# ORDER BY -------------------------------------------------------------
+#
+# sqlglot leaves a name in ORDER BY without a table if the query also
+# selects a column of that name; see _sorts_by_output()
+
+test_that("sorting by a selected column makes it an indirect source", {
+  skip_if_no_sqlglot()
+
+  plain <- c(
+    "df.a -> a [identity]",
+    "df.a -> id [sort]",
+    "df.id -> id [identity]"
+  )
+  computed <- c(
+    "df.a -> id [sort]",
+    "df.a -> m [transformation]",
+    "df.b -> id [sort]",
+    "df.b -> m [transformation]",
+    "df.id -> id [identity]"
+  )
+  grouped <- c(
+    "df.a -> g [sort]",
+    "df.a -> s [aggregation]",
+    "df.g -> g [identity]",
+    "df.g -> s [group_by]"
+  )
+  queries <- list(
+    "SELECT id, a FROM df ORDER BY a" = plain,
+    "SELECT id, a FROM df ORDER BY (a) DESC NULLS LAST" = plain,
+    "SELECT id, a FROM df ORDER BY 2 DESC" = plain,
+    "SELECT id, a FROM df ORDER BY COALESCE(a, 0)" = plain,
+    "WITH q AS (SELECT id, a FROM df ORDER BY a LIMIT 3) SELECT * FROM q" = plain,
+    "SELECT id, a + b AS m FROM df ORDER BY m" = computed,
+    "SELECT id, a + b AS m FROM df ORDER BY ABS(m)" = computed,
+    "SELECT id, a + b AS m FROM df ORDER BY RANK() OVER (ORDER BY m)" = computed,
+    "SELECT g, SUM(a) AS s FROM df GROUP BY g ORDER BY s DESC" = grouped,
+    "SELECT g, SUM(a) AS s FROM df GROUP BY g ORDER BY SUM(a)" = grouped,
+    "SELECT g, SUM(a) AS s FROM df GROUP BY g ORDER BY s + 1" = grouped,
+    "SELECT g, SUM(a) AS s FROM df GROUP BY g ORDER BY g, 2" = c(
+      "df.a -> g [sort]",
+      "df.a -> s [aggregation]",
+      "df.g -> g [identity]",
+      "df.g -> s [group_by,sort]"
+    ),
+    "SELECT id, df.a FROM df JOIN d2 USING (id) ORDER BY id" = c(
+      "d2.id -> a [join,sort]",
+      "d2.id -> id [identity]",
+      "df.a -> a [identity]",
+      "df.id -> a [join,sort]",
+      "df.id -> id [identity]"
+    )
+  )
+  known <- list(df = c("id", "g", "a", "b"), d2 = c("id", "x", "y"))
+  for (query in names(queries)) {
+    for (schema in list(NULL, known)) {
+      lineage <- extract_lineage(query, schema = schema, include_indirect = TRUE)
+      expect_identical(edge_kind_set(lineage), queries[[query]], label = query)
+    }
+  }
+})
+
+test_that("sorting a set operation uses the columns of every branch", {
+  skip_if_no_sqlglot()
+
+  queries <- list(
+    "SELECT id, a FROM df UNION ALL SELECT id, x FROM d2 ORDER BY a" = c(
+      "d2.id -> id [identity]",
+      "d2.x -> a [identity]",
+      "d2.x -> id [sort]",
+      "df.a -> a [identity]",
+      "df.a -> id [sort]",
+      "df.id -> id [identity]"
+    ),
+    # sqlglot can take x for a column of df
+    "SELECT id FROM df WHERE a IN (
+       SELECT x FROM d2 UNION SELECT y FROM d2 ORDER BY x LIMIT 3
+     )" = c(
+      "d2.x -> id [sort]",
+      "d2.y -> id [sort]",
+      "df.a -> id [filter]",
+      "df.id -> id [identity]"
+    )
+  )
+  known <- list(df = c("id", "g", "a", "b"), d2 = c("id", "x", "y"))
+  for (query in names(queries)) {
+    for (schema in list(NULL, known)) {
+      lineage <- extract_lineage(query, schema = schema, include_indirect = TRUE)
+      expect_identical(edge_kind_set(lineage), queries[[query]], label = query)
+    }
+  }
+})
+
+test_that("a sort name that a table and the query share follows the dialect", {
+  skip_if_no_sqlglot()
+
+  sorted_by <- function(order_by, dialect, schema = list(df = c("id", "a", "b"))) {
+    lineage <- extract_lineage(
+      paste("SELECT id, b AS a FROM df ORDER BY", order_by),
+      dialect = dialect, schema = schema, include_indirect = TRUE
+    )
+    edges <- lineage_edges(lineage)
+    tolower(unique(edges$source_column[edges$transformation == "sort"]))
+  }
+  column_first <- c(
+    "duckdb", "postgres", "redshift", "mysql", "sqlite", "snowflake", "tsql"
+  )
+  output_first <- c(
+    "bigquery", "clickhouse", "databricks", "hive", "presto", "spark", "trino"
+  )
+  for (dialect in c(column_first, output_first)) {
+    expect_identical(sorted_by("a", dialect), "b", label = dialect)
+    expect_identical(sorted_by("(a) DESC", dialect), "b", label = dialect)
+  }
+  for (dialect in column_first) {
+    expect_identical(sorted_by("ABS(a)", dialect), "a", label = dialect)
+  }
+  for (dialect in output_first) {
+    expect_identical(sorted_by("ABS(a)", dialect), "b", label = dialect)
+  }
+
+  # Without a schema, reading a elsewhere shows that the table has it
+  expect_identical(sorted_by("ABS(a)", "duckdb", schema = NULL), "b")
+  lineage <- extract_lineage(
+    "SELECT a + 1 AS c, b AS a FROM df ORDER BY ABS(a)",
+    include_indirect = TRUE
+  )
+  expect_identical(edge_kind_set(lineage), c(
+    "df.a -> a [sort]",
+    "df.a -> c [transformation]",
+    "df.b -> a [identity]"
+  ))
+})
+
+test_that("a join condition never names an output column", {
+  skip_if_no_sqlglot()
+
+  # m is a column that the schema leaves out
+  lineage <- extract_lineage(
+    "SELECT t.id, t.a AS m FROM df AS t JOIN d2 ON t.id = m",
+    schema = list(df = c("id", "a"), d2 = "id"), include_indirect = TRUE
+  )
+  expect_identical(edge_kind_set(lineage), c(
+    "df.a -> m [identity]",
+    "df.id -> id [identity]",
+    "df.id -> m [join]"
+  ))
+})

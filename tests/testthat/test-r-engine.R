@@ -652,6 +652,107 @@ test_that("group keys and sort columns are classified by use", {
   )
 })
 
+# The source columns that sort the id column of a query
+id_sorted_by <- function(query, ...) {
+  edges <- lineage_edges(
+    extract_lineage(query, engine = "r", include_indirect = TRUE, ...)
+  )
+  sorts <- edges$transformation == "sort" & edges$target_column == "id"
+  sort(edges$source_column[sorts])
+}
+
+test_that("a sort that dbplyr drops from a subquery adds no edges", {
+  skip_if_no_r_engine()
+
+  other <- dbplyr::tbl_lazy(data.frame(id = 1, x = 1), name = "other")
+  left <- dbplyr::tbl_lazy(mutate_df(), name = "df") |> dplyr::arrange(a)
+  right <- dplyr::arrange(other, x)
+
+  dropped <- list(
+    mutate = left |>
+      dplyr::mutate(m = a + b) |>
+      dplyr::mutate(z = m * 2),
+    left_join = dplyr::left_join(left, right, by = "id"),
+    right_join = dplyr::right_join(left, right, by = "id"),
+    semi_join = dplyr::semi_join(left, right, by = "id")
+  )
+  for (nm in names(dropped)) {
+    # dbplyr warns that it ignores ORDER BY in subqueries without LIMIT
+    sorts <- suppressWarnings(id_sorted_by(dropped[[nm]]))
+    expect_identical(sorts, character(), label = nm)
+  }
+
+  # dbplyr keeps a sort that a LIMIT needs, and one in the branch of a union
+  limited <- dplyr::left_join(head(left, 3), other, by = "id")
+  expect_identical(id_sorted_by(limited), "a")
+  branch <- dplyr::union_all(
+    dplyr::select(left, id, a),
+    dplyr::select(other, id, a = x)
+  )
+  expect_identical(id_sorted_by(branch), "a")
+})
+
+test_that("a sort by a computed or renamed column traces to its sources", {
+  skip_if_no_r_engine()
+
+  df <- dbplyr::tbl_lazy(mutate_df(), name = "df")
+  computed <- dplyr::mutate(df, m = a + b)
+
+  expect_identical(id_sorted_by(dplyr::arrange(computed, m)), c("a", "b"))
+  expect_identical(
+    id_sorted_by(dplyr::arrange(computed, dplyr::desc(m), c)),
+    c("a", "b", "c")
+  )
+  expect_identical(id_sorted_by(dplyr::arrange(computed, -m)), c("a", "b"))
+  expect_identical(
+    computed |>
+      dplyr::group_by(m) |>
+      dplyr::arrange(c, .by_group = TRUE) |>
+      id_sorted_by(),
+    c("a", "b", "c")
+  )
+  expect_identical(
+    df |>
+      dplyr::select(id, z = a) |>
+      dplyr::arrange(z) |>
+      id_sorted_by(),
+    "a"
+  )
+  expect_identical(
+    df |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(total = sum(a, na.rm = TRUE)) |>
+      dplyr::arrange(dplyr::desc(total)) |>
+      id_sorted_by(),
+    "a"
+  )
+  # In a subquery the LIMIT keeps the sort
+  expect_identical(
+    computed |>
+      dplyr::arrange(m) |>
+      head(3) |>
+      dplyr::filter(m > 1) |>
+      id_sorted_by(),
+    c("a", "b")
+  )
+})
+
+test_that("a sort by a replaced column follows what the SQL sorts by", {
+  skip_if_no_r_engine()
+
+  replaced <- dbplyr::tbl_lazy(mutate_df(), name = "df") |>
+    dplyr::mutate(a = b)
+
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, a)), "b")
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, dplyr::desc(a))), "b")
+  expect_identical(id_sorted_by(dplyr::arrange(replaced, (a))), "b")
+
+  # Inside an expression most databases read the table's own column
+  inside <- dplyr::arrange(replaced, abs(a))
+  expect_identical(id_sorted_by(inside), "a")
+  expect_identical(id_sorted_by(inside, dialect = "spark"), "b")
+})
+
 test_that("join keys on both sides become indirect join edges", {
   skip_if_no_r_engine()
 
