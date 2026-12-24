@@ -223,6 +223,28 @@ current releases of sqlglot.
   longer adds sort columns, and an alias in the `WINDOW` clause no
   longer appears as a column of the table.
 
+* Filters in a `HAVING` clause keep their edges on the sqlglot engine.
+  With `include_indirect = TRUE`, Oracle queries lost all of them, with
+  no warning, whenever the column names were known. That includes every
+  `summarise() |> filter()` pipeline that dbplyr renders for Oracle.
+  Without a schema, recent versions of sqlglot rejected a query that
+  selects a `USING` key and also names it in `HAVING`, and the query lost
+  every edge. Also without a schema, a window function over an
+  aggregate's alias, such as `SUM(total) OVER ()`, now traces to the
+  columns behind `total`. It used to point at a column `total` that the
+  table does not have.
+
+* A `USING` key read through `SELECT *` traces to the key column of both
+  tables on the sqlglot engine. Unless the schema listed every table, its
+  edges started at `*`, and a filter on the key was lost.
+
+* `QUALIFY` columns are indirect sources on the sqlglot engine. With
+  `include_indirect = TRUE`, a query such as `SELECT id FROM orders
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY region ORDER BY qty) = 1` now
+  has `filter` edges from `region` and `qty`. Before, `region` was
+  missing and `qty` was only a `sort` column. An output alias in the
+  clause traces to the columns it is computed from.
+
 * Window functions trace to their grouping and ordering columns on the
   default engine: `.by` and `group_by()` columns, `window_order()`, ranking
   arguments, and `order_by =`. These created no edges before. With
