@@ -20,3 +20,18 @@ test_that("lineage_module errors clearly without reticulate", {
 
   expect_error(lineage_module(), "reticulate")
 })
+
+test_that("loading declares the sqlglot range to reticulate", {
+  skip_if_not_installed("reticulate")
+  expect_true(sqlglot_requirement %in% reticulate::py_require()$packages)
+})
+
+test_that("a Python without sqlglot gets an install command in range", {
+  skip_if_not_installed("reticulate")
+  local_mocked_bindings(has_sqlglot = function() FALSE)
+  expect_error(
+    extract_lineage("SELECT 1"),
+    paste0("pip install '", sqlglot_requirement, "'"),
+    fixed = TRUE
+  )
+})

@@ -35,7 +35,7 @@ The unit tests cover the parts of `inst/htmlwidgets/lineage_flow.js` that run wi
 npm test
 ```
 
-The React Flow render path depends on a browser's layout engine, so it has its own tests in `tests/browser/`. They render widgets in headless Chrome through the chromote R package and check the live DOM: edges meeting their handles (also under an ancestor CSS scale, which is what the `@xyflow/system` patch fixes), cone tracing, hover cards, themes, re-rendering, and PNG export. You need Chrome and chromote. Run them from the repository root:
+The React Flow render path depends on a browser's layout engine, so it has its own tests in `tests/browser/`. They render widgets in headless Chrome through the chromote R package and check the live DOM: edges meeting their handles (also under an ancestor CSS scale, which is what the `@xyflow/system` patch fixes), cone tracing, folding, column search, hover cards, themes, re-rendering, and PNG export. You need Chrome and chromote. Run them from the repository root:
 
 ```bash
 Rscript .github/scripts/browser-tests.R

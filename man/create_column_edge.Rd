@@ -21,8 +21,9 @@ create_column_edge(
 \item{label}{Optional label drawn on the edge, typically the
 transformation applied (e.g. \code{"SUM()"}).}
 
-\item{animated}{If \code{TRUE}, the edge is drawn with a moving dash pattern.
-Useful for drawing attention to aggregations.}
+\item{animated}{If \code{TRUE}, the edge is drawn with a moving dash pattern,
+to draw attention to it. \code{\link[=extract_lineage]{extract_lineage()}} never sets this, because
+its dashed edges mark indirect lineage.}
 }
 \value{
 An edge list ready to pass to \code{\link[=lineage_flow]{lineage_flow()}}
@@ -37,9 +38,9 @@ creating the nodes.
 # A direct column mapping
 create_column_edge("customers", "id", "customer_summary", "customer_id")
 
-# An aggregation, labeled and animated
+# An aggregation, labeled
 create_column_edge("orders", "amount", "customer_summary", "total_spent",
-  label = "SUM()", animated = TRUE
+  label = "SUM()"
 )
 }
 \seealso{

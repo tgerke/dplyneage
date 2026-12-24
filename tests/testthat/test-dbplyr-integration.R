@@ -566,6 +566,42 @@ test_that("simulated tables trace on backends that quote names differently", {
   }
 })
 
+test_that("the engines agree on filters after a summary", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # dbplyr writes these as HAVING
+  backends <- list(
+    postgres = dbplyr::simulate_postgres(),
+    mssql = dbplyr::simulate_mssql(),
+    snowflake = dbplyr::simulate_snowflake(),
+    oracle = dbplyr::simulate_oracle()
+  )
+  for (nm in names(backends)) {
+    orders_sim(backends[[nm]]) |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(total = sum(amount, na.rm = TRUE)) |>
+      dplyr::filter(total > 1) |>
+      expect_engines_agree(nm, include_indirect = TRUE)
+  }
+})
+
+test_that("a filter on a window function traces like QUALIFY", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  dplyr_lineage <- dbplyr::tbl_lazy(mutate_df(), name = "df") |>
+    dplyr::group_by(g) |>
+    dplyr::filter(dplyr::row_number(b) == 1) |>
+    extract_lineage(engine = "r", include_indirect = TRUE)
+  sql_lineage <- extract_lineage(
+    "SELECT * FROM df
+     QUALIFY ROW_NUMBER() OVER (PARTITION BY g ORDER BY b) = 1",
+    schema = list(df = mutate_cols), include_indirect = TRUE
+  )
+  expect_identical(edge_kind_set(sql_lineage), edge_kind_set(dplyr_lineage))
+})
+
 test_that("plain and schema-qualified simulated tables trace together", {
   skip_if_no_sqlglot()
   skip_if_no_r_engine()

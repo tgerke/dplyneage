@@ -12,16 +12,23 @@ review was LLM-assisted, with every load-bearing claim verified against
 shipping behavior; the tiered roadmap issues (#2–#16) came out of it
 and cite it. Dates matter here: SQLMesh had just moved to the Linux
 Foundation and dbt's Fusion engine was pre-GA when this was written.
-Revisit the claims before repeating them.
+The dbt, SQLMesh, dbt-colibri, polars, and CRAN claims were checked
+again on December 23, 2026. Revisit them before repeating them.
 
 ## The niche
 
-No maintained R package extracts column-level lineage. dtrackr
-documents pipeline steps, the newer lineager tracks row provenance, and
-rdtLite records execution history; two earlier column-level attempts
-died in 2013 and 2018. There is also no OpenLineage client for R at
-all. Outside R, dataframe-API lineage is solved only for Spark —
-pandas has nothing official and polars has an open feature request.
+No other package on CRAN takes a dplyr pipeline and returns its
+column-level lineage. The closest are polyglotSQL, which traces columns
+through SQL text, and autocodebook, which records the source columns of
+each new variable when a pipeline is written with its wrapper verbs.
+dtrackr documents pipeline steps, the newer lineager tracks row
+provenance, and rdtLite records execution history; two earlier
+column-level attempts died in 2013 and 2018. The openlineage package
+(CRAN, November 2026) is an R client that builds and sends OpenLineage
+events, but the caller has to supply the lineage. Outside R, Spark has
+OpenLineage's own integration and polars has the third-party
+[polars-lineage](https://pypi.org/project/polars-lineage/); pandas has
+nothing official.
 
 dplyneage's angle is the dbplyr bridge: dplyr pipelines render as SQL,
 so one lineage mechanism covers native R dataframe code and warehouse
@@ -45,7 +52,8 @@ package stands:
 - Machine-readable artifacts: JSON (versioned), GraphML, Mermaid,
   OpenLineage.
 - Free and local: no gated tiers. For contrast, dbt gates column-level
-  lineage to Enterprise, with Fusion freeing it only in local dev.
+  lineage in Catalog to Enterprise, and dbt v2 makes it free only in
+  local development.
 
 ## Ahead of the field
 
@@ -58,24 +66,33 @@ package stands:
 - Lineage as a merge gate: `lineage_diff()` classifies every change as
   breaking or non-breaking by downstream blast radius, and
   `lineage_check()` fails CI on it (#2, #3). This is SQLMesh's
-  semantic-diff idea at dplyneage's scale; dbt's equivalent is paid
-  Advanced CI.
+  semantic-diff idea at dplyneage's scale. When dbt
+  compares two project states it raises an error on breaking changes to
+  models with a contract; its paid Advanced CI compares data and does
+  not classify changes.
 - Column descriptions from R metadata: haven/labelled `label`
   attributes and database column comments become diagram tooltips and
   OpenLineage schema-facet descriptions, propagated along identity
-  edges (#15). The propagation matches dbt Catalog; reading labels
-  off R frames is something no SQL-text tool can do.
+  edges (#15). The propagation matches dbt Catalog and SQLMesh; reading
+  labels off R frames is something no SQL-text tool can do.
 
-## Per-tool reference (August 2026)
+## Per-tool reference (August 2026; dbt and SQLMesh, December 2026)
 
-- **dbt**: column-level lineage in dbt Catalog, Enterprise-gated. The
-  Fusion engine (Rust, ELv2, pre-GA) brings free local lineage and live
-  LSP lineage in VS Code. SELECT projections only; description
-  propagation; Advanced CI is paid.
+- **dbt**: column-level lineage in dbt Catalog, Enterprise-gated. dbt
+  v2.0, the Rust engine that was called Fusion, came out in
+  [September 2026](https://docs.getdbt.com/docs/dbt-versions) and brings
+  free local lineage and live LSP lineage in VS Code. It has
+  [two distributions](https://docs.getdbt.com/docs/dbt-licensing):
+  `dbt-oss` is Apache 2.0, while the recommended `dbt` is free to use
+  but proprietary. SELECT projections only; description propagation;
+  Advanced CI is paid.
 - **SQLMesh** (Linux Foundation since March 2026): free lineage UI with
-  an upstream cone; semantic diff classifies changes breaking vs.
-  non-breaking to scope backfills; downstream column tracking still an
-  open issue.
+  an upstream cone, but the browser UI is deprecated and the VS Code
+  extension [is on its way out
+  too](https://github.com/SQLMesh/sqlmesh/pull/6384), with no
+  replacement yet; semantic diff classifies changes breaking vs.
+  non-breaking to scope backfills; downstream column tracking was
+  [closed as not planned](https://github.com/SQLMesh/sqlmesh/issues/3245).
 - **sqlglot.lineage**: the ecosystem's parsing engine. Per-column node
   DAG, 30+ dialects, SELECT-only, a Python library rather than a
   product. dplyneage bundles it as one of its two engines.
@@ -113,7 +130,8 @@ package stands:
   duckdb SQL for the sqlglot engine (the relation itself is opaque to
   R), each pinned by a parity suite against the dbplyr walker. That
   makes dplyneage the only column-level lineage extractor for
-  dataframe code on four backends; elsewhere only Spark has one.
+  dataframe code on four backends; elsewhere, Spark and polars have
+  one each.
   Targets integration (#16) shipped in 0.3.0.9000 as a site article
   rather than an API: a target's value carries the lazy query that
   built its layer, `extract_lineage()` on those values stitches the

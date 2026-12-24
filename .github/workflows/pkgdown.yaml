@@ -33,7 +33,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install sqlglot
-        run: pip install 'sqlglot>=26.0.0'
+        run: pip install 'sqlglot>=26.0.0,<30.42'
 
       - uses: r-lib/actions/setup-pandoc@v2
 

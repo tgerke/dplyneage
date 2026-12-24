@@ -10,7 +10,9 @@
 #' @param columns Character vector of column names listed in the node. Each
 #'   column gets connection handles that edges can attach to.
 #' @param x,y Position of the node on the canvas, in pixels. Nodes remain
-#'   draggable, so these only set the starting layout.
+#'   draggable, so these only set the starting layout. [lineage_flow()] may
+#'   draw a table up to half a row higher or lower, so that no line seems to
+#'   join a column it has nothing to do with.
 #' @param table_type One of `"source"` (blue), `"transform"` (orange), or
 #'   `"target"` (green). The colors follow the conventions used by tools
 #'   like dbt and SQLMesh.
@@ -61,8 +63,9 @@ create_table_node <- function(table_name, columns, x = 0, y = 0, table_type = "s
 #' @param to_table,to_column Table and column the data flows into.
 #' @param label Optional label drawn on the edge, typically the
 #'   transformation applied (e.g. `"SUM()"`).
-#' @param animated If `TRUE`, the edge is drawn with a moving dash pattern.
-#'   Useful for drawing attention to aggregations.
+#' @param animated If `TRUE`, the edge is drawn with a moving dash pattern,
+#'   to draw attention to it. [extract_lineage()] never sets this, because
+#'   its dashed edges mark indirect lineage.
 #' @return An edge list ready to pass to [lineage_flow()]
 #' @family manual lineage builders
 #' @export
@@ -70,9 +73,9 @@ create_table_node <- function(table_name, columns, x = 0, y = 0, table_type = "s
 #' # A direct column mapping
 #' create_column_edge("customers", "id", "customer_summary", "customer_id")
 #'
-#' # An aggregation, labeled and animated
+#' # An aggregation, labeled
 #' create_column_edge("orders", "amount", "customer_summary", "total_spent",
-#'   label = "SUM()", animated = TRUE
+#'   label = "SUM()"
 #' )
 create_column_edge <- function(from_table, from_column, to_table, to_column, 
                                label = NULL, animated = FALSE) {
@@ -157,11 +160,11 @@ lineage_example <- function() {
     
     # order_date becomes first_order (with transformation)
     create_column_edge("orders", "order_date", "customer_summary", "first_order", 
-                      label = "MIN()", animated = TRUE),
+                      label = "MIN()"),
     
     # total_amount becomes total_spent (with aggregation)
     create_column_edge("orders", "total_amount", "customer_summary", "total_spent", 
-                      label = "SUM()", animated = TRUE)
+                      label = "SUM()")
   )
   
   lineage_flow(nodes, edges, height = "600px")

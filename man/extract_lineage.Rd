@@ -83,10 +83,10 @@ frames always refuse it, since their relation is only readable
 through SQL. \code{"sqlglot"} needs SQL, so it accepts SQL strings,
 dbplyr lazy tables (rendered first), and duckplyr frames.}
 
-\item{include_indirect}{If \code{TRUE}, columns used in \code{filter()}/\code{WHERE},
-join conditions, \code{group_by()}, and \code{arrange()}/\verb{ORDER BY} also appear
-in the diagram, connected by dashed edges (see Details). Default:
-\code{FALSE}, matching most lineage tools.}
+\item{include_indirect}{If \code{TRUE}, columns used in \code{filter()} (SQL
+\code{WHERE}, \code{HAVING}, and \code{QUALIFY}), join conditions, \code{group_by()}, and
+\code{arrange()}/\verb{ORDER BY} also appear in the diagram, connected by dashed
+edges (see Details). Default: \code{FALSE}, matching most lineage tools.}
 }
 \value{
 A list with \code{nodes} and \code{edges} ready to pass to
@@ -157,6 +157,8 @@ wants them. Indirect edges connect each filter/join/group/sort column
 (window \verb{ORDER BY} columns included) to every output column, since
 these conditions shape the whole result, and are classified by how
 the column is used (\code{"filter"}, \code{"join"}, \code{"group_by"}, \code{"sort"}).
+\code{\link[=lineage_flow]{lineage_flow()}} draws each such column as one edge into the table's
+header.
 
 A named list stitches a multi-model pipeline into one graph. Each
 element (lazy table or SQL string) is analyzed on its own, and any

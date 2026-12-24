@@ -60,6 +60,8 @@
 #' (window `ORDER BY` columns included) to every output column, since
 #' these conditions shape the whole result, and are classified by how
 #' the column is used (`"filter"`, `"join"`, `"group_by"`, `"sort"`).
+#' [lineage_flow()] draws each such column as one edge into the table's
+#' header.
 #'
 #' A named list stitches a multi-model pipeline into one graph. Each
 #' element (lazy table or SQL string) is analyzed on its own, and any
@@ -132,10 +134,10 @@
 #'   frames always refuse it, since their relation is only readable
 #'   through SQL. `"sqlglot"` needs SQL, so it accepts SQL strings,
 #'   dbplyr lazy tables (rendered first), and duckplyr frames.
-#' @param include_indirect If `TRUE`, columns used in `filter()`/`WHERE`,
-#'   join conditions, `group_by()`, and `arrange()`/`ORDER BY` also appear
-#'   in the diagram, connected by dashed edges (see Details). Default:
-#'   `FALSE`, matching most lineage tools.
+#' @param include_indirect If `TRUE`, columns used in `filter()` (SQL
+#'   `WHERE`, `HAVING`, and `QUALIFY`), join conditions, `group_by()`, and
+#'   `arrange()`/`ORDER BY` also appear in the diagram, connected by dashed
+#'   edges (see Details). Default: `FALSE`, matching most lineage tools.
 #' @return A list with `nodes` and `edges` ready to pass to
 #'   [lineage_flow()], plus `metadata` recording the dialect, the engine
 #'   used, node/edge counts, and a `models` map holding each model's
@@ -325,7 +327,7 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
       "Python package 'sqlglot' is required for lineage extraction.\n",
       "dplyneage requests it automatically via reticulate::py_require(); ",
       "if you manage your own Python environment, install sqlglot into it ",
-      "(e.g. pip install sqlglot).",
+      "(e.g. pip install '", sqlglot_requirement, "').",
       call. = FALSE
     )
   }

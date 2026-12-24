@@ -7,7 +7,7 @@ test_that("rendering a new value replaces the old graph instead of stacking on i
   # Shiny re-renders arrive the same way: renderValue() on the live instance
   js(page, sprintf("__t.widget().renderValue(%s); true", q(replacement)))
 
-  wait_for_flow(page, length(replacement$nodes), length(replacement$edges))
+  wait_for_flow(page, length(replacement$nodes), length(drawn_edges(replacement)))
   expect_equal(js(page, "__t.all('.react-flow').length"), 1)
   expect_setequal(
     unlist(js(page, "__t.all('.react-flow__node').map(function(n) { return n.dataset.id; })")),

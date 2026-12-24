@@ -13,7 +13,9 @@ lineage_flow(
   minimap = FALSE,
   legend = TRUE,
   theme = c("light", "dark", "auto"),
-  export_button = TRUE
+  export_button = TRUE,
+  fold_over = 15,
+  search_button = TRUE
 )
 }
 \arguments{
@@ -44,6 +46,12 @@ R Markdown document, so documents rendered dark should pass
 
 \item{export_button}{If \code{TRUE} (the default), the zoom controls gain a
 button that downloads the diagram as a PNG.}
+
+\item{fold_over}{Fold the unchanged columns of tables with more than
+this many columns (see Details). \code{Inf} never folds.}
+
+\item{search_button}{If \code{TRUE} (the default), the zoom controls gain a
+button that opens a column search.}
 }
 \value{
 An htmlwidget that prints in the RStudio viewer, R Markdown /
@@ -67,6 +75,28 @@ Hovering a column shows a small card with its captured type and label
 (see \code{\link[=extract_lineage]{extract_lineage()}}'s \code{schema} and \code{labels} arguments); columns
 with neither stay quiet. The static SVG fallback shows the same
 information through native browser tooltips.
+
+A column that filters, joins, groups, or sorts a table shapes every
+column in it (see \code{\link[=extract_lineage]{extract_lineage()}}'s \code{include_indirect} argument),
+so it is drawn once, as a dashed edge into the table's header. Only
+the drawing combines those edges: \code{\link[=lineage_edges]{lineage_edges()}} and the exports
+list one per output column.
+
+A table with more than \code{fold_over} columns opens with its unchanged
+columns folded into one row, such as "23 unchanged". Clicking the row
+shows them in place, and clicking it again folds them. A column counts
+as unchanged when every direct edge on it passes it along under the
+same name. Renamed columns, computed columns and the columns they are
+computed from, and columns with no source, such as \code{n()}, stay visible.
+So do columns that filter, join, group, or sort a table, if the lineage
+was extracted with \code{include_indirect = TRUE}. Edges made with
+\code{\link[=create_column_edge]{create_column_edge()}} do not record a transformation, so a diagram
+built by hand never folds.
+
+The magnifier in the zoom controls opens a column search. It lists the
+columns whose names contain the typed text, and picking one zooms to it
+and traces it. To search within one table, start with its name and a
+dot, as in \code{orders.amount}.
 }
 \examples{
 # Build a small diagram by hand
@@ -78,7 +108,7 @@ nodes <- list(
 )
 edges <- list(
   create_column_edge("orders", "amount", "daily_totals", "total",
-    label = "SUM()", animated = TRUE
+    label = "SUM()"
   )
 )
 lineage_flow(nodes, edges)
