@@ -586,6 +586,52 @@ test_that("the engines agree on filters after a summary", {
   }
 })
 
+test_that("arrange() by a selected column sorts the others", {
+  skip_if_no_sqlglot()
+  skip_if_no_r_engine()
+
+  # dbplyr writes arrange() into the same SELECT as the verb before it
+  backends <- list(
+    duckdb = dbplyr::simulate_dbi("duckdb_connection"),
+    postgres = dbplyr::simulate_postgres(),
+    mssql = dbplyr::simulate_mssql(),
+    oracle = dbplyr::simulate_oracle(),
+    spark = dbplyr::simulate_spark_sql()
+  )
+  for (nm in names(backends)) {
+    df <- dbplyr::tbl_lazy(mutate_df(), con = backends[[nm]], name = "df")
+    df |>
+      dplyr::select(id, a) |>
+      dplyr::arrange(dplyr::desc(a), id) |>
+      expect_engines_agree(nm, include_indirect = TRUE)
+
+    # The R engine adds no edges for a column computed on the way
+    computed <- df |>
+      dplyr::transmute(id, m = a + b) |>
+      dplyr::arrange(m) |>
+      extract_lineage(engine = "sqlglot", include_indirect = TRUE)
+    expect_identical(edge_kind_set(computed), c(
+      "df.a -> id [sort]",
+      "df.a -> m [transformation]",
+      "df.b -> id [sort]",
+      "df.b -> m [transformation]",
+      "df.id -> id [identity]"
+    ), label = nm)
+
+    summarised <- df |>
+      dplyr::group_by(g) |>
+      dplyr::summarise(total = sum(a, na.rm = TRUE)) |>
+      dplyr::arrange(dplyr::desc(total)) |>
+      extract_lineage(engine = "sqlglot", include_indirect = TRUE)
+    expect_identical(edge_kind_set(summarised), c(
+      "df.a -> g [sort]",
+      "df.a -> total [aggregation]",
+      "df.g -> g [identity]",
+      "df.g -> total [group_by]"
+    ), label = nm)
+  }
+})
+
 test_that("a filter on a window function traces like QUALIFY", {
   skip_if_no_sqlglot()
   skip_if_no_r_engine()

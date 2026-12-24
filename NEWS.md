@@ -271,6 +271,19 @@ current releases of sqlglot.
   missing and `qty` was only a `sort` column. An output alias in the
   clause traces to the columns it is computed from.
 
+* A selected column in `ORDER BY` is an indirect source on the sqlglot
+  engine. With `include_indirect = TRUE`, `SELECT id, qty FROM orders
+  ORDER BY qty` gave no `sort` edge from `qty` to `id` and no warning.
+  The same was true of a sort by position, by an alias, or by a selected
+  aggregate, and of any sort after a `UNION`. dbplyr pipelines lost these
+  edges for `arrange()` after `select()`, `mutate()`, or `summarise()`,
+  with `engine = "sqlglot"` or when the default engine fell back to
+  sqlglot. An alias can share its name with a column of the table, as in
+  `SELECT id, price AS qty FROM orders ORDER BY qty`. Such a name means
+  the alias when it stands alone. Inside an expression like `ABS(qty)`,
+  it means the alias on BigQuery, ClickHouse, Databricks, Hive, Presto,
+  Spark, and Trino, and the table's column on the other dialects.
+
 * Window functions trace to their grouping and ordering columns on the
   default engine: `.by` and `group_by()` columns, `window_order()`, ranking
   arguments, and `order_by =`. These created no edges before. With
