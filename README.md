@@ -466,24 +466,35 @@ quickstart.
 
 ## How it compares
 
-No other maintained R package extracts column-level lineage:
+Several R packages cover neighboring ground.
+[polyglotSQL](https://cran.r-project.org/package=polyglotSQL) traces
+columns through SQL text.
+[autocodebook](https://cran.r-project.org/package=autocodebook) records
+the source columns of each new variable, one step back, when you build
+the pipeline with its wrapper verbs.
 [dtrackr](https://cran.r-project.org/package=dtrackr) documents pipeline
-*steps*, lineager tracks row provenance, and
+*steps*, [lineager](https://cran.r-project.org/package=lineager) tracks
+row provenance, and
 [rdtLite](https://cran.r-project.org/package=rdtLite) records execution
-history. None answer “which source columns feed this output column?”
-Outside R, that question is well served for SQL text but not for
-dataframe code (only Spark has an equivalent), which is the corner
-dplyneage sits in: the same lineage machinery covers dplyr pipelines on
-four lazy backends and your warehouse queries alike.
+history. None of them takes a dplyr pipeline and answers “which source
+columns feed this output column?”
+
+Outside R, that question is well served for SQL text and less so for
+dataframe code: Spark has [OpenLineage’s
+integration](https://openlineage.io/docs/integrations/spark/spark_column_lineage),
+and Polars has the third-party
+[polars-lineage](https://pypi.org/project/polars-lineage/). dplyneage
+sits in that corner: the same lineage machinery covers dplyr pipelines
+on four lazy backends and your warehouse queries alike.
 
 |  | dplyneage | [sqlglot.lineage](https://sqlglot.com/) | [sqllineage](https://sqllineage.readthedocs.io/) | [dbt](https://www.getdbt.com/) | [SQLMesh](https://sqlmesh.com/) |
 |----|----|----|----|----|----|
-| Column-level lineage | dual engine (R + sqlglot) | SELECT projections | broader DML | Enterprise (Fusion: free in local dev) | free UI |
+| Column-level lineage | dual engine (R + sqlglot) | SELECT projections | broader DML | Enterprise (dbt v2: free in local dev) | free UI and VS Code extension (being retired) |
 | dplyr pipelines (dbplyr, dtplyr, duckplyr, arrow) | native | — | — | — | — |
-| Indirect (filter/join/group/sort) columns | opt-in | — | — | excluded | — |
-| Breaking-change classification | `lineage_check()` CI gate | — | — | Advanced CI (paid) | semantic diff |
-| Column labels / descriptions | `label` attributes + DB comments, propagated | — | — | Catalog (Enterprise) | — |
-| OpenLineage export | built in | — | — | external integration | — |
+| Indirect (filter/join/group/sort) columns | opt-in | — | — | excluded in Catalog | — |
+| Breaking-change classification | `lineage_check()` CI gate | — | — | contracted models; data diffs in Advanced CI (paid) | semantic diff |
+| Column labels / descriptions | `label` attributes + DB comments, propagated | — | — | Catalog (Enterprise) | model comments, propagated |
+| OpenLineage export | built in | — | — | external integration | third-party plugin |
 | Free and local | yes | yes | yes | partly | yes |
 
 The scope has edges on purpose: orchestration, materialization,
@@ -493,7 +504,7 @@ itself, as a diagram you can read and a document you can commit, diff,
 and hand to the tools that do the rest. The longer form of this
 comparison, with per-tool notes and the roadmap rationale, is in
 [POSITIONING.md](https://github.com/tgerke/dplyneage/blob/main/.github/POSITIONING.md).
-(Comparison as of August 2026.)
+(Comparison as of December 2026.)
 
 ## Learn more
 
