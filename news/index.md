@@ -338,6 +338,23 @@ input, which lost edges with current releases of sqlglot.
   missing and `qty` was only a `sort` column. An output alias in the
   clause traces to the columns it is computed from.
 
+- A selected column in `ORDER BY` is an indirect source on the sqlglot
+  engine. With `include_indirect = TRUE`,
+  `SELECT id, qty FROM orders ORDER BY qty` gave no `sort` edge from
+  `qty` to `id` and no warning. The same was true of a sort by position,
+  by an alias, or by a selected aggregate, and of any sort after a
+  `UNION`. dbplyr pipelines lost these edges for
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html)
+  after [`select()`](https://dplyr.tidyverse.org/reference/select.html),
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html), or
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+  with `engine = "sqlglot"` or when the default engine fell back to
+  sqlglot. An alias can share its name with a column of the table, as in
+  `SELECT id, price AS qty FROM orders ORDER BY qty`. Such a name means
+  the alias when it stands alone. Inside an expression like `ABS(qty)`,
+  it means the alias on BigQuery, ClickHouse, Databricks, Hive, Presto,
+  Spark, and Trino, and the table’s column on the other dialects.
+
 - Window functions trace to their grouping and ordering columns on the
   default engine: `.by` and
   [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html)
@@ -363,6 +380,21 @@ input, which lost edges with current releases of sqlglot.
   [`cor()`](https://rdrr.io/r/stats/cor.html),
   [`cov()`](https://rdrr.io/r/stats/cor.html), and
   [`prod()`](https://rdrr.io/r/base/prod.html) classify as aggregations.
+
+- [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) by a
+  computed or renamed column adds `sort` edges on the default dbplyr
+  engine too. With `include_indirect = TRUE`,
+  `mutate(total = price * qty) |> arrange(total)` gave none. After
+  `mutate(price = cost)`, `arrange(price)` pointed at the old `price`.
+  It now points at `cost`, which is what the SQL sorts by. A name inside
+  an expression follows the rule given above for `ORDER BY`.
+
+- The default dbplyr engine no longer reports sorts that dbplyr drops.
+  An [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html)
+  before a join, or before a verb that needs a subquery, does not order
+  the result unless [`head()`](https://rdrr.io/r/utils/head.html) comes
+  in between. dbplyr warns and leaves it out of the SQL, but with
+  `include_indirect = TRUE` it still added `sort` edges.
 
 - With `include_indirect = TRUE`, raw SQL inside
   [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
