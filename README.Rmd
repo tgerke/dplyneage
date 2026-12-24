@@ -273,9 +273,9 @@ The [OpenLineage article](https://tgerke.github.io/dplyneage/articles/openlineag
 
 Several R packages cover neighboring ground. [polyglotSQL](https://cran.r-project.org/package=polyglotSQL) traces columns through SQL text. [autocodebook](https://cran.r-project.org/package=autocodebook) records the source columns of each new variable, one step back, when you build the pipeline with its wrapper verbs. [dtrackr](https://cran.r-project.org/package=dtrackr) documents pipeline *steps*, [lineager](https://cran.r-project.org/package=lineager) tracks row provenance, and [rdtLite](https://cran.r-project.org/package=rdtLite) records execution history. None of them takes a dplyr pipeline and answers "which source columns feed this output column?"
 
-Outside R, that question is well served for SQL text and less so for dataframe code: Spark has [OpenLineage's integration](https://openlineage.io/docs/integrations/spark/spark_column_lineage), and Polars has the third-party [polars-lineage](https://pypi.org/project/polars-lineage/). dplyneage sits in that corner: the same lineage machinery covers dplyr pipelines on four lazy backends and your warehouse queries alike.
+Outside R, that question is well served for SQL text and less so for dataframe code: Spark has [OpenLineage's integration](https://openlineage.io/docs/integrations/spark/spark_column_lineage/), and Polars has the third-party [polars-lineage](https://pypi.org/project/polars-lineage/). dplyneage sits in that corner: the same lineage machinery covers dplyr pipelines on four lazy backends and your warehouse queries alike.
 
-|  | dplyneage | [sqlglot.lineage](https://sqlglot.com/) | [sqllineage](https://sqllineage.readthedocs.io/) | [dbt](https://www.getdbt.com/) | [SQLMesh](https://sqlmesh.com/) |
+|  | dplyneage | [sqlglot.lineage](https://sqlglot.com/) | [sqllineage](https://sqllineage.readthedocs.io/) | [dbt](https://www.getdbt.com/) | [SQLMesh](https://sqlmesh.readthedocs.io/en/stable/) |
 |---|---|---|---|---|---|
 | Column-level lineage | dual engine (R + sqlglot) | SELECT projections | broader DML | Enterprise (dbt v2: free in local dev) | free UI and VS Code extension (being retired) |
 | dplyr pipelines (dbplyr, dtplyr, duckplyr, arrow) | native | — | — | — | — |

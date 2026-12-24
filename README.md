@@ -481,13 +481,13 @@ columns feed this output column?”
 
 Outside R, that question is well served for SQL text and less so for
 dataframe code: Spark has [OpenLineage’s
-integration](https://openlineage.io/docs/integrations/spark/spark_column_lineage),
+integration](https://openlineage.io/docs/integrations/spark/spark_column_lineage/),
 and Polars has the third-party
 [polars-lineage](https://pypi.org/project/polars-lineage/). dplyneage
 sits in that corner: the same lineage machinery covers dplyr pipelines
 on four lazy backends and your warehouse queries alike.
 
-|  | dplyneage | [sqlglot.lineage](https://sqlglot.com/) | [sqllineage](https://sqllineage.readthedocs.io/) | [dbt](https://www.getdbt.com/) | [SQLMesh](https://sqlmesh.com/) |
+|  | dplyneage | [sqlglot.lineage](https://sqlglot.com/) | [sqllineage](https://sqllineage.readthedocs.io/) | [dbt](https://www.getdbt.com/) | [SQLMesh](https://sqlmesh.readthedocs.io/en/stable/) |
 |----|----|----|----|----|----|
 | Column-level lineage | dual engine (R + sqlglot) | SELECT projections | broader DML | Enterprise (dbt v2: free in local dev) | free UI and VS Code extension (being retired) |
 | dplyr pipelines (dbplyr, dtplyr, duckplyr, arrow) | native | — | — | — | — |
