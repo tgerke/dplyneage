@@ -4,6 +4,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Weekly, because a new sqlglot, duckdb, or dbplyr release can break
+  # lineage while nothing changes in this repository
+  schedule:
+    - cron: '17 6 * * 1'
 
 name: R-CMD-check
 
@@ -36,8 +40,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install sqlglot
-        run: pip install 'sqlglot>=26.0.0'
+      # Not held to the range in R/zzz.R, on purpose: this job shows whether
+      # the end of that range can move up
+      - name: Install the newest sqlglot
+        run: pip install --upgrade sqlglot
 
       - uses: r-lib/actions/setup-pandoc@v2
 

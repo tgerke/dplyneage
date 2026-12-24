@@ -325,7 +325,7 @@ extract_lineage_data <- function(sql, dialect, schema, labels, show_sql, engine,
       "Python package 'sqlglot' is required for lineage extraction.\n",
       "dplyneage requests it automatically via reticulate::py_require(); ",
       "if you manage your own Python environment, install sqlglot into it ",
-      "(e.g. pip install sqlglot).",
+      "(e.g. pip install '", sqlglot_requirement, "').",
       call. = FALSE
     )
   }

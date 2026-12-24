@@ -1,6 +1,11 @@
 # Package-level variables
 .dplyneage <- new.env(parent = emptyenv())
 
+# sqlglot changes behavior in minor releases, so the range ends at the newest
+# one this version was tested on. The R-CMD-check workflow installs the newest
+# release regardless, which shows when the end can move up.
+sqlglot_requirement <- "sqlglot>=26.0.0,<30.42"
+
 # Package initialization
 .onLoad <- function(libname, pkgname) {
   # Python is only needed for the sqlglot engine, so reticulate is a
@@ -10,7 +15,7 @@
   # bundled lineage module with delay_load so Python does not initialize
   # until lineage extraction is first used
   if (reticulate_available()) {
-    reticulate::py_require("sqlglot>=26.0.0")
+    reticulate::py_require(sqlglot_requirement)
     .dplyneage$lineage <- reticulate::import_from_path(
       "dplyneage_lineage",
       path = system.file("python", package = pkgname),
@@ -39,7 +44,7 @@ lineage_module <- function() {
         call. = FALSE
       )
     }
-    reticulate::py_require("sqlglot>=26.0.0")
+    reticulate::py_require(sqlglot_requirement)
     .dplyneage$lineage <- reticulate::import_from_path(
       "dplyneage_lineage",
       path = system.file("python", package = "dplyneage"),
