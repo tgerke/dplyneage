@@ -459,17 +459,16 @@ filed as tiered issues on GitHub.
   still called the deleted `install_sqlglot()` and described a
   heuristic attribution design the engines replaced.
 
+* `install_sqlglot()` is gone. It has been a no-op that only warned, because
+  reticulate provisions sqlglot by itself. Delete any calls to it.
+
 # dplyneage 0.3.1
 
-First CRAN release. Apart from dropping a deprecated function, the work
-here was packaging rather than behavior.
+First CRAN release. No user-facing behavior changed since 0.2.1; the work
+here was packaging.
 
 * dplyneage now declares `R (>= 4.1.0)`, which the examples have required
   since they started using the native pipe.
-
-* `install_sqlglot()` is gone. It had already been reduced to a no-op that
-  warned, and reticulate provisions sqlglot on its own, so there was no
-  reason to carry a deprecated function into a first release.
 
 * The ducklake integration vignette moved to a website-only article.
   ducklake is not on CRAN, so shipping it as a vignette meant declaring a
