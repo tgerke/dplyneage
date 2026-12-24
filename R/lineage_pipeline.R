@@ -255,8 +255,9 @@ warn_unstitched_models <- function(base_cols, model_names, model_outputs,
 
 #' Build one lineage edge from a column's source, carrying classification
 #'
-#' Non-identity edges are labeled with the column's defining expression;
-#' aggregations are animated.
+#' Non-identity edges are labeled with the column's defining expression.
+#' None is `animated`: React Flow draws that as dashes, and in the legend
+#' dashes mean indirect.
 #' @noRd
 lineage_edge_for <- function(col, source, target_table) {
   type <- col$type
@@ -266,8 +267,7 @@ lineage_edge_for <- function(col, source, target_table) {
     from_column = source$column_name,
     to_table = target_table,
     to_column = col$output_name,
-    label = if (labeled) truncate_label(col$expression) else NULL,
-    animated = identical(type, "aggregation")
+    label = if (labeled) truncate_label(col$expression) else NULL
   )
   if (!is.null(type)) {
     edge$data <- list(expression = col$expression, transformation = type)

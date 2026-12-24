@@ -42,6 +42,68 @@ const TableNode = ({ data, isConnectable, id }) => {
   // on a node partially inside, selectedColumn the traced anchor
   const dimmedColumns = data.dimmedColumns || [];
   const selectedColumn = data.selectedColumn || null;
+  // Handle id on the header, set when an edge points at the whole table
+  const tableHandle = data.tableHandle || null;
+  // The row standing in for the unchanged columns of a long table: its
+  // handle id, label, open/dimmed/selected state, and what a click does
+  const fold = data.fold || null;
+
+  const handle = (type, handleId) => (
+    <Handle
+      type={type}
+      position={type === 'target' ? Position.Left : Position.Right}
+      id={handleId}
+      style={{
+        background: colors.border,
+        width: '10px',
+        height: '10px',
+        border: `2px solid ${nodeBg}`,
+        [type === 'target' ? 'left' : 'right']: '-6px'
+      }}
+      isConnectable={isConnectable}
+    />
+  );
+
+  // Look and behavior shared by the column rows and the fold row
+  const rowProps = ({ handleId, isSelected, isDimmed, isLast, onClick }) => ({
+    style: {
+      padding: '8px 14px',
+      borderBottom: isLast ? 'none' : `1px solid ${rowBorder}`,
+      display: 'flex',
+      alignItems: 'center',
+      position: 'relative',
+      transition: 'background 0.15s ease',
+      background: isSelected ? selectedBg : 'transparent',
+      opacity: isDimmed ? 0.35 : 1,
+      cursor: onClick ? 'pointer' : 'default'
+    },
+    onMouseEnter: (e) => {
+      if (isDimmed) return;
+      if (!isSelected) {
+        e.currentTarget.style.background = hoverBg;
+      }
+      onColumnHover(id, handleId);
+    },
+    onMouseLeave: (e) => {
+      e.currentTarget.style.background = isSelected ? selectedBg : 'transparent';
+      onColumnHover(null, null);
+    },
+    onClick: (e) => {
+      if (onClick) {
+        // Keep row clicks out of React Flow's node-selection state
+        e.stopPropagation();
+        onClick();
+      }
+    }
+  });
+
+  const labelStyle = (isSelected) => ({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    color: textColor,
+    fontWeight: isSelected ? 600 : 500
+  });
 
   return (
     <div style={{
@@ -64,92 +126,78 @@ const TableNode = ({ data, isConnectable, id }) => {
         fontSize: '14px',
         borderTopLeftRadius: '6px',
         borderTopRightRadius: '6px',
-        letterSpacing: '0.01em'
+        letterSpacing: '0.01em',
+        position: 'relative'
       }}>
+        {tableHandle ? handle('target', tableHandle) : null}
         {data.label}
       </div>
 
       {/* Column List */}
       <div style={{ background: colors.bg }}>
+        {fold ? (
+          <div
+            {...rowProps({
+              handleId: fold.handle,
+              isSelected: fold.selected,
+              isDimmed: fold.dimmed,
+              isLast: columns.length === 0,
+              onClick: fold.onToggle
+            })}
+            // Names inside a closed fold are not on the page, so the row
+            // has to open from the keyboard too
+            role="button"
+            tabIndex={0}
+            aria-expanded={fold.open}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) {
+                  fold.onToggle();
+                }
+              }
+            }}
+          >
+            {/* An open fold has nothing left to connect */}
+            {fold.open ? null : handle('target', fold.handle)}
+            <span style={{ ...labelStyle(fold.selected), opacity: 0.8 }}>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path
+                  d={fold.open ? 'M2.5 4.5L6 8l3.5-3.5' : 'M4.5 2.5L8 6l-3.5 3.5'}
+                  stroke={colors.border} strokeWidth="1.8"
+                  strokeLinecap="round" strokeLinejoin="round"
+                />
+              </svg>
+              {fold.label}
+            </span>
+            {fold.open ? null : handle('source', fold.handle)}
+          </div>
+        ) : null}
         {columns.map((column, index) => {
-          const isDimmed = dimmedColumns.indexOf(column) !== -1;
           const isSelected = selectedColumn === column;
           return (
-          <div key={column} style={{
-            padding: '8px 14px',
-            borderBottom: index < columns.length - 1 ? `1px solid ${rowBorder}` : 'none',
-            display: 'flex',
-            alignItems: 'center',
-            position: 'relative',
-            transition: 'background 0.15s ease',
-            background: isSelected ? selectedBg : 'transparent',
-            opacity: isDimmed ? 0.35 : 1,
-            cursor: onColumnClick ? 'pointer' : 'default'
-          }}
-          onMouseEnter={(e) => {
-            if (isDimmed) return;
-            if (!isSelected) {
-              e.currentTarget.style.background = hoverBg;
-            }
-            onColumnHover(id, column);
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = isSelected ? selectedBg : 'transparent';
-            onColumnHover(null, null);
-          }}
-          onClick={(e) => {
-            if (onColumnClick) {
-              // Keep row clicks out of React Flow's node-selection state
-              e.stopPropagation();
-              onColumnClick(id, column);
-            }
-          }}
-          >
-            {/* Left handle for incoming connections */}
-            <Handle
-              type="target"
-              position={Position.Left}
-              id={column}
-              style={{
-                background: colors.border,
-                width: '10px',
-                height: '10px',
-                border: `2px solid ${nodeBg}`,
-                left: '-6px'
-              }}
-              isConnectable={isConnectable}
-            />
-            
-            {/* Column name with icon */}
-            <span style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              color: textColor,
-              fontWeight: isSelected ? 600 : 500
-            }}>
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-                <rect x="1" y="1" width="10" height="10" rx="2" stroke={colors.border} strokeWidth="1.5"/>
-                <path d="M4 4h4M4 6h4M4 8h2" stroke={colors.border} strokeWidth="1.5" strokeLinecap="round"/>
-              </svg>
-              {column}
-            </span>
-            
-            {/* Right handle for outgoing connections */}
-            <Handle
-              type="source"
-              position={Position.Right}
-              id={column}
-              style={{
-                background: colors.border,
-                width: '10px',
-                height: '10px',
-                border: `2px solid ${nodeBg}`,
-                right: '-6px'
-              }}
-              isConnectable={isConnectable}
-            />
-          </div>
+            <div
+              key={column}
+              {...rowProps({
+                handleId: column,
+                isSelected,
+                isDimmed: dimmedColumns.indexOf(column) !== -1,
+                isLast: index === columns.length - 1,
+                onClick: onColumnClick ? () => onColumnClick(id, column) : null
+              })}
+            >
+              {handle('target', column)}
+              {/* Column name with icon */}
+              <span style={labelStyle(isSelected)}>
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                  <rect x="1" y="1" width="10" height="10" rx="2" stroke={colors.border} strokeWidth="1.5"/>
+                  <path d="M4 4h4M4 6h4M4 8h2" stroke={colors.border} strokeWidth="1.5" strokeLinecap="round"/>
+                </svg>
+                {column}
+              </span>
+              {handle('source', column)}
+            </div>
           );
         })}
       </div>
@@ -162,6 +210,19 @@ const TableNode = ({ data, isConnectable, id }) => {
 // erased by a background box.
 const LABEL_GAP = 14;
 const LABEL_RISE = 10;
+
+// SVG counts dashes from the start of a path. Dashed edges that meet at one
+// handle share their last stretch, where patterns counted from different
+// sources fill each other's gaps and look solid. This offset makes the
+// pattern end on a full dash at the target instead, so they coincide.
+const ruler = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+const dashOffsetFromTarget = (path, dasharray) => {
+  const dashes = String(dasharray).split(/[ ,]+/).map(parseFloat);
+  // Twice the sum, because SVG repeats an odd-length pattern to even it out
+  const period = 2 * dashes.reduce((sum, length) => sum + length, 0);
+  ruler.setAttribute('d', path);
+  return (period - ((ruler.getTotalLength() - dashes[0]) % period)) || 0;
+};
 
 // Smoothstep edge with a per-edge vertical "lane": data.laneFraction (0-1,
 // default 0.5) sets where between source and target the vertical segment
@@ -188,6 +249,14 @@ const LineageEdge = (props) => {
     stepPosition: laneFraction
   });
 
+  // Not on an animated edge, whose dashes move from an offset of 10 to its own
+  const style = props.style && props.style.strokeDasharray && !props.animated
+    ? {
+        ...props.style,
+        strokeDashoffset: dashOffsetFromTarget(path, props.style.strokeDasharray)
+      }
+    : props.style;
+
   const labelStyle = props.labelStyle || {};
   // Canvas color, supplied per theme by the widget binding: labels knock
   // out the lines they cross instead of disappearing under them
@@ -201,7 +270,7 @@ const LineageEdge = (props) => {
       <BaseEdge
         id={props.id}
         path={path}
-        style={props.style}
+        style={style}
         markerEnd={props.markerEnd}
       />
       {props.label ? (
@@ -223,6 +292,7 @@ const LineageEdge = (props) => {
               fontSize: labelStyle.fontSize || 11,
               fontWeight: labelStyle.fontWeight || 500,
               color: labelStyle.fill || '#64748b',
+              opacity: labelStyle.opacity,
               textShadow: shadow
             }}
           >

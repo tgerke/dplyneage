@@ -452,14 +452,14 @@ test_that("edges are classified and labeled from their expressions", {
   key <- edges[edges$target_column == "customer_id", ]
   expect_identical(key$transformation, "identity")
 
-  # the widget edge carries the label and animation
+  # the widget edge carries the label, and stays solid: dashes mean indirect
   raw <- lineage$edges[[which(vapply(
     lineage$edges,
     function(e) e$targetHandle == "total_spent",
     logical(1)
   ))]]
   expect_identical(raw$label, "sum(amount, na.rm = TRUE)")
-  expect_true(raw$animated)
+  expect_false(raw$animated)
 })
 
 test_that("anyNA(), cor(), and cov() classify as aggregations", {

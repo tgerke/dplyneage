@@ -1,21 +1,3 @@
-amber <- "rgb(245, 158, 11)"
-selected_row <- "rgb(254, 243, 199)"
-
-edge_id <- function(x, source, source_handle, target_handle = NULL) {
-  hits <- Filter(function(e) {
-    e$source == source && e$sourceHandle == source_handle &&
-      (is.null(target_handle) || e$targetHandle == target_handle)
-  }, x$edges)
-  vapply(hits, function(e) e$id, "")
-}
-
-pane_corner <- function(page) {
-  js(page, "(function() {
-    var r = document.querySelector('.react-flow__pane').getBoundingClientRect();
-    return { x: r.left + 15, y: r.top + 15 };
-  })()")
-}
-
 # Checks for the cone's own 0.15: after a release by click or Escape the
 # pointer still rests on the row, so hover dimming (0.3) rightly remains
 expect_cone_released <- function(page) {
@@ -52,6 +34,76 @@ test_that("clicking a column isolates its cone", {
   }
 })
 
+# The opacity a label is drawn with, "" at full strength
+label_opacity <- function(page, text) {
+  js(page, sprintf("__t.all('.react-flow__edgelabel-renderer > div').find(function(div) {
+    return div.innerText === %s;
+  }).style.opacity", q(text)))
+}
+
+test_that("a trace dims the labels of the lines it dims", {
+  page <- local_widget_page(lineage_example())
+
+  click_column(page, "orders", "order_date")
+  expect_eventually(page, "__t.card('customers').style.opacity === '0.3'")
+  expect_identical(label_opacity(page, "MIN()"), "")
+  expect_identical(label_opacity(page, "SUM()"), "0.35")
+
+  press_escape(page)
+  expect_cone_released(page)
+  expect_identical(label_opacity(page, "SUM()"), "")
+})
+
+test_that("a label stays lit while any line into its column does", {
+  # R puts the label of `margin` on the line from price, not the one from cost
+  page <- local_widget_page(growing_widget())
+  dimmed <- function(id) sprintf("__t.path(%s).style.opacity === '0.15'", q(id))
+  from_price <- Filter(function(e) identical(e$label, "price - cost"), page$x$edges)
+  expect_identical(from_price[[1]]$sourceHandle, "price")
+
+  click_column(page, "orders", "cost")
+  expect_eventually(page, dimmed(from_price[[1]]$id))
+  expect_identical(label_opacity(page, "price - cost"), "")
+  expect_identical(label_opacity(page, "qty * price"), "0.35")
+})
+
+test_that("a label dims with its line when a trace reaches the column another way", {
+  # The filter on region reaches `doubled`, but not through amount * 2
+  page <- local_widget_page(rich_widget())
+
+  click_column(page, "orders", "region")
+  expect_eventually(page, sprintf("__t.path(%s).style.opacity === '0.15'", q(edge_id(page$x, "orders", "amount")[[1]])))
+  expect_identical(js(page, "__t.row('output', 'doubled').style.opacity"), "1")
+  expect_identical(label_opacity(page, "amount * 2"), "0.35")
+})
+
+test_that("a trace and a hover light the one edge drawn for an indirect source", {
+  page <- local_widget_page(indirect_widget())
+  drawn <- edge_id(page$x, "orders", "region")[[1]]
+  other <- edge_id(page$x, "orders", "id")
+  opacity <- function(id) js(page, sprintf("__t.path(%s).style.opacity", q(id)))
+
+  # `doubled` is reached by a region edge that is merged into another's line
+  hover_column(page, "output", "doubled")
+  expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(drawn), q(amber)))
+  expect_identical(opacity(other), "0.3")
+
+  click_column(page, "output", "doubled")
+  mouse_move(page, pane_corner(page))
+  expect_eventually(page, sprintf("__t.path(%s).style.opacity === '0.15'", q(other)))
+  expect_identical(opacity(drawn), "")
+  press_escape(page)
+
+  # An indirect source reaches every column of the table it shapes
+  click_column(page, "orders", "region")
+  mouse_move(page, pane_corner(page))
+  expect_eventually(page, sprintf("__t.path(%s).style.opacity === '0.15'", q(other)))
+  expect_identical(opacity(drawn), "")
+  for (column in c("id", "amount", "doubled")) {
+    expect_identical(js(page, sprintf("__t.row('output', %s).style.opacity", q(column))), "1")
+  }
+})
+
 test_that("a second click, Escape, and a pane click each release the cone", {
   page <- local_widget_page(lineage_example())
   dimmed <- "__t.card('customers').style.opacity === '0.3'"
@@ -81,12 +133,25 @@ test_that("hovering a column highlights its edges and dims the rest", {
 
   expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(lit), q(amber)))
   expect_identical(js(page, sprintf("__t.path(%s).style.strokeWidth", q(lit))), "3")
-  expect_true(js(page, sprintf("__t.edge(%s).classList.contains('animated')", q(lit))))
   expect_identical(js(page, sprintf("__t.path(%s).style.opacity", q(other))), "0.3")
 
   mouse_move(page, pane_corner(page))
   expect_eventually(page, sprintf("__t.path(%s).style.strokeWidth === '2'", q(lit)))
   expect_identical(js(page, sprintf("__t.path(%s).style.opacity", q(other))), "")
+})
+
+test_that("hovering keeps direct edges solid and indirect edges dashed", {
+  page <- local_widget_page(rich_widget())
+  direct <- edge_id(page$x, "orders", "amount")
+  indirect <- edge_id(page$x, "orders", "region", "id")
+
+  hover_column(page, "orders", "amount")
+  expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(direct), q(amber)))
+  expect_identical(edge_dashes(page, direct), "none")
+
+  hover_column(page, "orders", "region")
+  expect_eventually(page, sprintf("__t.path(%s).style.stroke === %s", q(indirect), q(amber)))
+  expect_identical(edge_dashes(page, indirect), "6px, 4px")
 })
 
 test_that("the column card shows type and label, and only where metadata exists", {
@@ -110,10 +175,10 @@ test_that("the column card shows type and label, and only where metadata exists"
   expect_null(js(page, "__t.hoverCard()"))
 })
 
-test_that("the edge card names the kind and, for direct edges, the expression", {
-  page <- local_widget_page(rich_widget())
-  direct <- edge_id(page$x, "orders", "amount")
-  indirect <- edge_id(page$x, "orders", "region", "id")
+test_that("the edge card names the kinds and what they apply to", {
+  page <- local_widget_page(indirect_widget())
+  direct <- edge_id(page$x, "orders", "amount", "doubled")
+  indirect <- edge_id(page$x, "orders", "day", "id")
 
   # Close to the source, where no other edge shares the line
   mouse_move(page, js(page, sprintf("__t.pointOn(%s, 0.05)", q(direct))))
@@ -128,7 +193,10 @@ test_that("the edge card names the kind and, for direct edges, the expression", 
 
   mouse_move(page, js(page, sprintf("__t.pointOn(%s, 0.05)", q(indirect))))
   expect_eventually(page, "__t.hoverCard() !== null")
-  expect_identical(tolower(js(page, "__t.hoverCard()")), "filter")
+  expect_identical(
+    tolower(strsplit(js(page, "__t.hoverCard()"), "\n")[[1]]),
+    c("filter, sort", "applies to the whole table")
+  )
 })
 
 test_that("the traced column is reported to Shiny as <id>_selected", {
@@ -152,4 +220,22 @@ test_that("the traced column is reported to Shiny as <id>_selected", {
   press_escape(page)
   expect_eventually(page, paste0(last, "[1] === null"))
   expect_identical(page$problems$seen, character())
+})
+
+test_that("dragging a table past its source nests its lines the other way round", {
+  page <- local_widget_page(growing_widget())
+  # The passthrough columns run up at first, so the top row turns first
+  straight <- function(order) order[order %in% c("id", "qty", "price", "cost")]
+  expect_identical(straight(turn_order(page, "output")), c("id", "qty", "price", "cost"))
+
+  grip <- js(page, "(function() {
+    var header = __t.card('output').firstElementChild.getBoundingClientRect();
+    return { x: header.left + header.width / 2, y: header.top + header.height / 2 };
+  })()")
+  mouse_drag(page, grip, list(x = grip$x, y = grip$y + 250))
+
+  expect_eventually(page, "__t.position('output').y > __t.position('orders').y + 50")
+  Sys.sleep(0.3)
+  expect_identical(straight(turn_order(page, "output")), c("cost", "price", "qty", "id"))
+  expect_edges_on_handles(page)
 })

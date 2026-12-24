@@ -106,6 +106,30 @@ current releases of sqlglot.
 
 ## Diagrams
 
+* Long tables stay readable. A table with more than 15 columns opens with the
+  columns it only passes along folded into one row, such as "23 unchanged",
+  which a click opens in place. `fold_over` sets the limit, and `Inf` turns
+  folding off. Only the drawing changes: `lineage_edges()`,
+  `lineage_json()`, `lineage_diff()`, and the other exports return the same
+  data.
+
+* A magnifier in the zoom controls searches the columns by name, zooms to the
+  one you pick, and traces it. `search_button = FALSE` hides it.
+
+* With `include_indirect = TRUE`, each filter, join, grouping, or sort column
+  draws one dashed edge into the table's header. It used to draw one to every
+  output column. Aggregation edges are now solid, because the legend says
+  dashed means indirect. `animated = TRUE` still works in
+  `create_column_edge()`.
+
+* Lines no longer look joined to columns they have nothing to do with. Rows of
+  neighboring tables often sat level, so a line leaving a table could read as
+  one with the line entering the next. A table now shifts by half a row or
+  less when that would happen, or when a line would run through a label, and
+  so can a position set in `create_table_node()`. Lines that run upward side
+  by side no longer cross each other, and a line that skips a table turns just
+  before its target.
+
 * Clicking a column in `lineage_flow()` isolates everything upstream and
   downstream of it. Click it again, click the background, or press Escape to
   let go. In Shiny, the column arrives as `input$<outputId>_selected`, a list
@@ -133,8 +157,10 @@ current releases of sqlglot.
   as a Quarto revealjs slide. Rendering a diagram again in Shiny no longer
   leaks the previous one.
 
-* The bundled React Flow moves from 12.10.0 to 12.12.1. Diagrams look the
-  same.
+* Tables named `constructor`, `valueOf`, and the like no longer blank the whole
+  diagram. JavaScript objects come with those names built in.
+
+* The bundled React Flow moves from 12.10.0 to 12.12.1.
 
 ## OpenLineage
 
