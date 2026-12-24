@@ -45,9 +45,6 @@ Or the development version from GitHub:
 pak::pak("tgerke/dplyneage")
 ```
 
-<!-- Remove this note once 0.4.0 is on CRAN -->
-This README follows the development version, which is ahead of the 0.3.1 release on CRAN. The dtplyr, duckplyr, and arrow engines, column labels, `lineage_check()`, `lineage_unused()`, `lineage_emit()`, and the theme, legend, and minimap options of `lineage_flow()` all need the GitHub install for now; the [changelog](https://tgerke.github.io/dplyneage/news/) has the full list.
-
 dbplyr, dtplyr, and arrow pipelines need no Python at all, not even reticulate. Raw SQL input and duckplyr frames do, and so does the occasional dbplyr pipeline that embeds raw SQL with `dbplyr::sql()`. For those, install the reticulate package once; the Python dependency (sqlglot) is then provisioned automatically the first time it's needed. See `vignette("python-integration")` if you manage your own Python environment.
 
 ## Usage
